@@ -1,0 +1,21 @@
+// Opt in with --init-script. Never use the Expo template's debug key for distribution.
+beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            def signingDir = new File(project.rootDir.parentFile, '.signing')
+            def password = new File(signingDir, 'storepass').text.trim()
+            def signing = android.signingConfigs.create('expenseRelease') {
+                storeFile = new File(signingDir, 'expense.p12')
+                storePassword = password
+                keyAlias = 'expense'
+                keyPassword = password
+            }
+            android.buildTypes.getByName('release').signingConfig = signing
+            // Keep absolute workstation paths out of native assertion messages.
+            def cpp = android.defaultConfig.externalNativeBuild.cmake
+            cpp.cppFlags.add("-ffile-prefix-map=${project.rootDir.parent}=.")
+            cpp.cppFlags.add("-ffile-prefix-map=${project.gradle.gradleUserHomeDir}=gradle")
+        }
+    }
+}
