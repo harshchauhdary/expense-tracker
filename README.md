@@ -35,7 +35,15 @@ The checks run TypeScript, Node tests with SQLite, and database permission tests
 
 ## Android release
 
-Download the signed APK from GitHub Releases to install it directly. For a local build, use JDK 17, Android SDK platform 36, Build Tools 36.0.0, NDK 27.1.12297006 and CMake 3.22.1. Set `JAVA_HOME` and `ANDROID_HOME`, or use the optional project-local toolchain described in `scripts/android-env.sh`. From the project root run `npm run build:apk`. This regenerates the ignored Android project, compiles a universal release, verifies its signature and copies it to `dist/`.
+Install one signed APK from GitHub Releases. Choose **arm64-v8a** for a 64-bit ARM phone, or **universal** if unsure. The universal APK includes arm64-v8a, armeabi-v7a, x86 and x86_64. Both packages have the same app ID, version and signing certificate. Install over an older release to retain local data.
+
+To build locally, use JDK 17, Android SDK platform 36, Build Tools 36.0.0, NDK 27.1.12297006, CMake 3.22.1, OpenSSL and unzip.
+
+Run `npm run build:apk` from the project root. The build sources `scripts/android-env.sh`, which respects `JAVA_HOME` and `ANDROID_HOME`. On macOS it can also find JDK 17 via `/usr/libexec/java_home` and the SDK at `~/Library/Android/sdk`. Gradle and the emulator use their normal user directories (`~/.gradle` and `~/.android/avd` by default). No project-local toolchain is required.
+
+The command regenerates the ignored Android project, enables R8 optimization and resource shrinking, and compresses native libraries for direct downloads. Android extracts the required libraries at install time. The script checks the signing certificate, alignment and CPU architectures before copying `Expense-<version>-arm64-v8a.apk` and `Expense-<version>-universal.apk` to `dist/` and printing their SHA-256 checksums.
+
+Keep a private copy of `android/app/build/outputs/mapping/release/mapping.txt` per published build for decoding crash reports. A subsequent prebuild may replace the Android output directory.
 
 First builds generate a signing key and password in the private `.signing/` directory. Back these up securely outside Git. Updates require the same signing key and application ID, and an increased Android version code. A new clone without the original key produces an independently signed build.
 

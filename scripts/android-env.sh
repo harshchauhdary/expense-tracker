@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Source from the project root. Fall back to the system setup on other Macs.
-if [ -d "$PWD/.tools/jdk-17/Contents/Home" ]; then
-  export JAVA_HOME="$PWD/.tools/jdk-17/Contents/Home"
+# Honor the caller's SDK and JDK. On macOS also support non-login shells.
+if [ -z "${ANDROID_HOME:-}" ] && [ -d "$HOME/Library/Android/sdk" ]; then
+  export ANDROID_HOME="$HOME/Library/Android/sdk"
 fi
-if [ -d "$PWD/.tools/android-sdk" ]; then
-  export ANDROID_HOME="$PWD/.tools/android-sdk"
-  export GRADLE_USER_HOME="$PWD/.tools/gradle"
-  export ANDROID_AVD_HOME="$PWD/.tools/avd"
+if [ -z "${JAVA_HOME:-}" ] && [ -x /usr/libexec/java_home ]; then
+  JAVA_HOME=$(/usr/libexec/java_home -F -v 17) || return 1
+  export JAVA_HOME
 fi
+
+# Leave Gradle and the emulator on their user-wide defaults unless overridden.
 if [ -n "${JAVA_HOME:-}" ]; then
   export PATH="$JAVA_HOME/bin:$PATH"
 fi
 if [ -n "${ANDROID_HOME:-}" ]; then
-  export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+  export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 fi

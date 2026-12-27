@@ -16,12 +16,30 @@ if [[ ! -s .signing/expense.p12 || ! -s .signing/storepass ]]; then
   exit 1
 fi
 node_modules/.bin/expo prebuild --platform android --no-install
-./android/gradlew -p android --max-workers=4 --console=plain \
+./android/gradlew -p android --max-workers=3 --console=plain \
+  -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=512m" \
   --init-script "$PWD/scripts/sign-release.gradle" :app:assembleRelease
-apk="android/app/build/outputs/apk/release/app-release.apk"
-signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-"$signer" verify --print-certs "$apk"
+out=android/app/build/outputs/apk/release
+tools="$ANDROID_HOME/build-tools/36.0.0"
+version=$(node -p 'require("./app.json").expo.version')
 expected=$(keytool -exportcert -alias expense -keystore .signing/expense.p12 \
   -storepass:file .signing/storepass | openssl dgst -sha256 | awk '{print $NF}')
-"$signer" verify --print-certs "$apk" | grep -Fi "certificate SHA-256 digest: $expected"
-cp "$apk" "dist/Expense-$(node -p 'require("./app.json").expo.version').apk"
+for variant in arm64-v8a universal; do
+  apk="$out/app-$variant-release.apk"
+  "$tools/apksigner" verify --print-certs "$apk" | grep -Fi "certificate SHA-256 digest: $expected"
+  "$tools/zipalign" -c -P 16 4 "$apk"
+  abis=$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/ {print $2}' | LC_ALL=C sort -u | paste -sd ' ' -)
+  required="arm64-v8a"
+  if [[ "$variant" == universal ]]; then
+    required="arm64-v8a armeabi-v7a x86 x86_64"
+  fi
+  if [[ "$abis" != "$required" ]]; then
+    echo "Unexpected ABIs for $apk: $abis" >&2
+    exit 1
+  fi
+done
+for variant in arm64-v8a universal; do
+  target="dist/Expense-$version-$variant.apk"
+  cp "$out/app-$variant-release.apk" "$target"
+  openssl dgst -sha256 "$target"
+done

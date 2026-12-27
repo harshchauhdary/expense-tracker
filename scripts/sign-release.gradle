@@ -11,7 +11,22 @@ beforeProject { project ->
                 keyAlias = 'expense'
                 keyPassword = password
             }
-            android.buildTypes.getByName('release').signingConfig = signing
+            def release = android.buildTypes.getByName('release')
+            release.signingConfig = signing
+            release.minifyEnabled = true
+            release.shrinkResources = true
+            // Replace the Expo template's non-optimizing defaults, retaining app rules.
+            release.setProguardFiles([android.getDefaultProguardFile('proguard-android-optimize.txt'),
+                                      project.file('proguard-rules.pro')])
+            // Compress native libraries for direct APK downloads. Keep all four
+            // ABIs in the universal output, even though we only ship one split.
+            android.packaging.jniLibs.useLegacyPackaging = true
+            android.splits.abi {
+                enable true
+                reset()
+                include 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+                universalApk true
+            }
             // Keep absolute workstation paths out of native assertion messages.
             def cpp = android.defaultConfig.externalNativeBuild.cmake
             cpp.cppFlags.add("-ffile-prefix-map=${project.rootDir.parent}=.")
