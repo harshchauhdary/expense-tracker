@@ -15,7 +15,6 @@ import { useAuth } from './AuthContext';
 import type {
   AddCategoryInput,
   AddExpenseInput,
-  AddGroupInput,
   AddRecurringScheduleInput,
   ExpenseSnapshot,
 } from '../domain/models';
@@ -32,7 +31,8 @@ interface ExpenseContextValue extends ExpenseSnapshot {
   addCategory: (input: AddCategoryInput) => Promise<void>;
   updateCategory: (id: string, input: AddCategoryInput) => Promise<void>;
   archiveCategory: (id: string, replacementId?: string) => Promise<void>;
-  addGroup: (input: AddGroupInput) => Promise<void>;
+  setExpenseShared: (id: string, shared: boolean, membershipId?: string | null) => Promise<void>;
+  setScheduleShared: (id: string, shared: boolean, membershipId?: string | null) => Promise<void>;
   deleteExpense: (id: string) => Promise<void>;
   setSchedulePaused: (id: string, paused: boolean) => Promise<void>;
 }
@@ -40,7 +40,6 @@ interface ExpenseContextValue extends ExpenseSnapshot {
 const EMPTY_SNAPSHOT: ExpenseSnapshot = {
   categories: [],
   expenses: [],
-  groups: [],
   recurringSchedules: [],
 };
 
@@ -129,7 +128,8 @@ function AccountExpenses({ children, owner }: PropsWithChildren<{ owner: string 
       addCategory: (input) => mutate(() => repository.addCategory(input)),
       updateCategory: (id, input) => mutate(() => repository.updateCategory(id, input)),
       archiveCategory: (id, replacementId) => mutate(() => repository.archiveCategory(id, replacementId)),
-      addGroup: (input) => mutate(() => repository.addGroup(input)),
+      setExpenseShared: (id, shared, membershipId) => mutate(() => repository.setExpenseShared(id, shared, membershipId)),
+      setScheduleShared: (id, shared, membershipId) => mutate(() => repository.setScheduleShared(id, shared, membershipId)),
       deleteExpense: (id) => mutate(() => repository.deleteExpense(id)),
       setSchedulePaused: (id, paused) => mutate(() => repository.setSchedulePaused(id, paused)),
     }),

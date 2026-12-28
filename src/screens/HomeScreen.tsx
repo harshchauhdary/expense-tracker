@@ -1,3 +1,6 @@
+import { useFamily } from '../context/FamilyContext';
+import { summarizeFamily } from '../domain/familyReport';
+import { ScopeSwitch } from '../components/FamilyControls';
 import { CalendarDays, ChartNoAxesColumn, ChevronRight, Plus, Sun } from 'lucide-react-native';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -26,9 +29,11 @@ function Landscape() {
 }
 
 export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
-  const { expenses, loading, groups } = useExpenses();
+  const { expenses, loading: personalLoading } = useExpenses();
+  const { family, combined, report } = useFamily();
+  const loading = combined ? !report : personalLoading;
   const now = new Date();
-  const summary = spendingSummary(expenses.filter(item => item.currency === 'CAD'), now);
+  const summary = combined && report ? summarizeFamily(report, now).summary : spendingSummary(expenses.filter(item => item.currency === 'CAD'), now);
   const month = now.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' });
   const day = now.toLocaleDateString('en-CA', { weekday: 'long', month: 'short', day: 'numeric' });
   const refreshControl = usePullToRefresh();
@@ -36,7 +41,8 @@ export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
   return (
     <ScrollView contentContainerStyle={ui.screen} refreshControl={refreshControl}>
       <Text style={styles.date}>{day}</Text>
-      <Text accessibilityRole="header" style={[ui.title, styles.title]}>{groups.length ? 'All spending' : 'Your spending'}</Text>
+      <Text accessibilityRole="header" style={[ui.title, styles.title]}>{combined ? family?.family?.name : 'Your spending'}</Text>
+      <ScopeSwitch />
       <View style={styles.monthCard}>
         <Landscape />
         <Text style={styles.monthLabel}>{month}</Text>
@@ -59,7 +65,7 @@ export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
 
       <Action label="Add expense" tone="accent" onPress={onAddExpense}
         icon={<Plus color={colors.primaryDark} size={21} strokeWidth={2.5} />} />
-      <Pressable accessibilityRole="button" onPress={onOpenInsights}
+      <Pressable accessibilityRole="button" disabled={loading} onPress={onOpenInsights}
         style={({ pressed }) => [styles.insights, pressed && ui.pressed]}>
         <View style={styles.chart}><ChartNoAxesColumn color={colors.primary} size={23} /></View>
         <View style={ui.grow}>

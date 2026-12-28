@@ -14,7 +14,7 @@ export function CategoriesModal({ visible, onClose }: ModalProps) {
 function CategoryList({ onClose }: Pick<ModalProps, 'onClose'>) {
   const { categories, expenses } = useExpenses();
   const [editor, setEditor] = useState<{ id?: string } | null>(null);
-  const available = categories.filter(item => !item.archived && !item.readOnly);
+  const available = categories.filter(item => !item.archived);
   const custom = available.filter(item => !item.isDefault);
   if (editor) {
     const category = custom.find(item => item.id === editor.id);

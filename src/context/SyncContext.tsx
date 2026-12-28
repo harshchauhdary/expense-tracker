@@ -97,8 +97,6 @@ export function SyncProvider({ children }: PropsWithChildren) {
       offline = network.isConnected === false || network.isInternetReachable === false;
       if (wasOffline && !offline && AppState.currentState === 'active') void syncNow();
     });
-    // Refresh only an active, idle account. Even a user without groups can
-    // acquire one on another device or after an owner approves a request.
     const timer = setInterval(() => {
       if (!offline && AppState.currentState === 'active' && !inFlight.current && retryDelay.current === 5000) {
         void syncNow();

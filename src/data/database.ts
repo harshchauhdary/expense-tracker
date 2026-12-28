@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { withWriteTransaction } from './transactions';
 
-const DATABASE_VERSION = 3;
+const DATABASE_VERSION = 1;
 
 const DEFAULT_CATEGORIES = [
   ['category_food', 'Food', '🍜', '#FF8A65'],
@@ -22,10 +22,11 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
     return;
   }
 
-  if (currentVersion === 0) {
-    await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS categories (
+  await withWriteTransaction(db, async transaction => {
+    await transaction.execAsync(`
+      CREATE TABLE categories (
         id TEXT PRIMARY KEY NOT NULL,
+        owner_id TEXT,
         name TEXT NOT NULL,
         icon TEXT NOT NULL,
         color TEXT NOT NULL,
@@ -36,23 +37,16 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
         sync_status TEXT NOT NULL DEFAULT 'pending'
       );
 
-      CREATE TABLE IF NOT EXISTS expense_groups (
+      CREATE TABLE recurring_schedules (
         id TEXT PRIMARY KEY NOT NULL,
-        name TEXT NOT NULL,
-        color TEXT NOT NULL,
-        member_count INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        sync_status TEXT NOT NULL DEFAULT 'pending'
-      );
-
-      CREATE TABLE IF NOT EXISTS recurring_schedules (
-        id TEXT PRIMARY KEY NOT NULL,
+        owner_id TEXT,
         amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
         currency TEXT NOT NULL,
         title TEXT,
         category_id TEXT NOT NULL REFERENCES categories(id),
-        group_id TEXT REFERENCES expense_groups(id),
+        shared_with_family INTEGER NOT NULL DEFAULT 0 CHECK (shared_with_family IN (0, 1)),
+        family_membership_id TEXT CHECK (shared_with_family = (family_membership_id IS NOT NULL)
+          AND (shared_with_family = 0 OR owner_id IS NOT NULL)),
         frequency TEXT NOT NULL CHECK (frequency IN ('daily', 'weekly', 'monthly', 'yearly')),
         interval_count INTEGER NOT NULL DEFAULT 1 CHECK (interval_count > 0),
         start_date TEXT NOT NULL,
@@ -65,13 +59,16 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
         sync_status TEXT NOT NULL DEFAULT 'pending'
       );
 
-      CREATE TABLE IF NOT EXISTS expenses (
+      CREATE TABLE expenses (
         id TEXT PRIMARY KEY NOT NULL,
+        owner_id TEXT,
         amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
         currency TEXT NOT NULL,
         title TEXT,
         category_id TEXT NOT NULL REFERENCES categories(id),
-        group_id TEXT REFERENCES expense_groups(id),
+        shared_with_family INTEGER NOT NULL DEFAULT 0 CHECK (shared_with_family IN (0, 1)),
+        family_membership_id TEXT CHECK (shared_with_family = (family_membership_id IS NOT NULL)
+          AND (shared_with_family = 0 OR owner_id IS NOT NULL)),
         expense_date TEXT NOT NULL,
         recurring_schedule_id TEXT REFERENCES recurring_schedules(id),
         recurrence_occurrence_date TEXT,
@@ -82,70 +79,25 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
         UNIQUE (recurring_schedule_id, recurrence_occurrence_date)
       );
 
-      CREATE INDEX IF NOT EXISTS expenses_date_index ON expenses(expense_date);
-      CREATE INDEX IF NOT EXISTS expenses_category_index ON expenses(category_id);
-      CREATE INDEX IF NOT EXISTS expenses_group_index ON expenses(group_id);
-      CREATE INDEX IF NOT EXISTS recurring_due_index ON recurring_schedules(next_occurrence, paused);
+      CREATE TABLE sync_state (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+      );
+
+      CREATE INDEX categories_owner_index ON categories(owner_id);
+      CREATE INDEX expenses_date_index ON expenses(owner_id, expense_date);
+      CREATE INDEX recurring_due_index ON recurring_schedules(owner_id, paused, next_occurrence);
     `);
-  }
 
-  if (currentVersion < 2) {
-    await withWriteTransaction(db, async (transaction) => {
-      await transaction.execAsync(`
-        ALTER TABLE categories ADD COLUMN owner_id TEXT;
-        ALTER TABLE expense_groups ADD COLUMN owner_id TEXT;
-        ALTER TABLE expense_groups ADD COLUMN deleted_at TEXT;
-        ALTER TABLE recurring_schedules ADD COLUMN owner_id TEXT;
-        ALTER TABLE expenses ADD COLUMN owner_id TEXT;
-
-        CREATE TABLE IF NOT EXISTS group_memberships (
-          group_id TEXT NOT NULL REFERENCES expense_groups(id),
-          user_id TEXT NOT NULL,
-          role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
-          display_name TEXT,
-          joined_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          sync_status TEXT NOT NULL DEFAULT 'synced',
-          PRIMARY KEY (group_id, user_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS sync_state (
-          key TEXT PRIMARY KEY NOT NULL,
-          value TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS categories_owner_index ON categories(owner_id);
-        CREATE INDEX IF NOT EXISTS groups_owner_index ON expense_groups(owner_id);
-        CREATE INDEX IF NOT EXISTS recurring_owner_index ON recurring_schedules(owner_id);
-        CREATE INDEX IF NOT EXISTS expenses_owner_index ON expenses(owner_id);
-        PRAGMA user_version = 2;
-      `);
-    });
-  }
-
-  // Earlier versions claimed the built-ins for the first account. Restore
-  // the bundled values and keep these immutable IDs available to all users.
-  await withWriteTransaction(db, async (transaction) => {
     const now = new Date().toISOString();
-    await transaction.execAsync('UPDATE categories SET is_default = 0');
     for (const [id, name, icon, color] of DEFAULT_CATEGORIES) {
       await transaction.runAsync(
         `INSERT INTO categories
           (id, name, icon, color, is_default, archived, created_at, updated_at, sync_status)
-         VALUES (?, ?, ?, ?, 1, 0, ?, ?, 'synced')
-         ON CONFLICT(id) DO UPDATE SET
-           name = excluded.name, icon = excluded.icon, color = excluded.color,
-           is_default = 1, archived = 0, owner_id = NULL, sync_status = 'synced'`,
+         VALUES (?, ?, ?, ?, 1, 0, ?, ?, 'synced')`,
         id, name, icon, color, now, now,
       );
     }
-    // Legacy generated expenses used to be inserted unowned even when
-    // the associated schedule was already tied to an account.
-    await transaction.execAsync(`
-      UPDATE expenses SET owner_id = (
-        SELECT owner_id FROM recurring_schedules WHERE id = expenses.recurring_schedule_id
-      ) WHERE owner_id IS NULL AND recurring_schedule_id IS NOT NULL;
-      PRAGMA user_version = ${DATABASE_VERSION};
-    `);
+    await transaction.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);
   });
 }

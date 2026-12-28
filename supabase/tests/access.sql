@@ -1,16 +1,13 @@
--- Run on a migrated disposable Supabase DB as postgres:
--- psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/access.sql
+-- Run as postgres in a disposable migrated database. Fixtures roll back.
 begin;
-
 create function pg_temp.require(ok boolean, label text) returns void
 language plpgsql as $$
 begin
   if ok is not true then raise exception 'Failed: %', label; end if;
 end;
 $$;
-
-create function pg_temp.expect_denied(statement text, expected text default '42501')
-returns void language plpgsql as $$
+create function pg_temp.denied(statement text, expected text default '42501') returns void
+language plpgsql as $$
 begin
   begin
     execute statement;
@@ -21,237 +18,194 @@ begin
   raise exception 'Unexpectedly allowed: %', statement;
 end;
 $$;
+create function pg_temp.login(account integer, anonymous boolean default false) returns void
+language sql as $$
+  select set_config('request.jwt.claims', json_build_object(
+    'sub',lpad(account::text,32,'0')::uuid,'is_anonymous',anonymous
+  )::text,true)::text;
+$$;
+create function pg_temp.act(action text, data jsonb default '{}') returns jsonb
+language sql as $$ select public.family_action(action,data); $$;
+create function pg_temp.member() returns uuid language sql as $$
+  select (m->>'id')::uuid from jsonb_array_elements(public.family_state()#>'{family,members}') m
+  where (m->>'self')::boolean;
+$$;
+create function pg_temp.report() returns jsonb language sql as $$
+  select public.family_report(current_date - 7,current_date + 7);
+$$;
+create function pg_temp.apply_for_family() returns void language sql as $$
+  select pg_temp.act('request',jsonb_build_object(
+    'token',current_setting('test.token'),'visibility','details','share_by_default',true));
+$$;
+create function pg_temp.review(decision text default 'approve') returns void language sql as $$
+  select pg_temp.act(decision,jsonb_build_object('id',public.family_state()#>>'{family,requests,0,id}'));
+$$;
+create function pg_temp.rotate() returns void language sql as $$
+  select set_config('test.token',pg_temp.act('rotate')#>>'{family,invite,token}',true);
+$$;
+create function pg_temp.spend(key text, amount integer, category text default 'custom',
+  shared boolean default true, day date default current_date, age interval default '0') returns void
+language sql as $$
+  insert into public.expenses(owner_id,id,amount_minor,currency,title,category_id,
+    shared_with_family,family_membership_id,expense_date,created_at,updated_at)
+  values (auth.uid(),key,amount,'CAD','Secret '||key,category,shared,pg_temp.member(),
+    day,clock_timestamp()-age,clock_timestamp());
+$$;
 
-insert into auth.users (id, email, email_confirmed_at) values
-  ('00000000-0000-4000-8000-000000000001', 'owner@example.test', now()),
-  ('00000000-0000-4000-8000-000000000002', 'member@example.test', null),
-  ('00000000-0000-4000-8000-000000000003', 'other@example.test', now()),
-  ('00000000-0000-4000-8000-000000000004', 'fourth@example.test', now()),
-  ('00000000-0000-4000-8000-000000000005', 'fifth@example.test', now());
-
-select pg_temp.require(to_regprocedure('public.accept_group_invite(uuid)') is null
-  and to_regprocedure('public.create_group_invite(text,text,text)') is null, 'legacy RPCs removed');
-
+insert into auth.users(id,email)
+  select lpad(i::text,32,'0')::uuid,'private'||i||'@example.invalid' from generate_series(1,5) i;
+select pg_temp.require((select count(*) from public.profiles where display_name is null) >= 5,'no email fallback');
 set local role anon;
-select pg_temp.expect_denied('select * from public.expenses');
-select pg_temp.expect_denied('select public.accept_group_invite(null)');
-select pg_temp.expect_denied('select public.create_group_invite(null)');
-select pg_temp.expect_denied('select public.get_group_invite(null)');
-select pg_temp.expect_denied('select public.set_group_invite_approval(null, true)');
-select pg_temp.expect_denied('select public.review_group_join_request(null, null, true)');
-select pg_temp.expect_denied('select public.revoke_group_invite(null)');
-
+select pg_temp.denied('select * from public.expenses');
+select pg_temp.denied('select public.family_state()');
+select pg_temp.denied('select public.family_action(null,null)');
+select pg_temp.denied('select public.family_report(null,null)');
+select pg_temp.denied('select public.family_preview(null)');
 set local role authenticated;
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-insert into public.expense_groups (id, owner_id, name, color, created_at, updated_at)
-values ('test-ledger', auth.uid(), 'Test', '#123456', now(), now())
-on conflict (id) do update set name = excluded.name returning id;
-select pg_temp.require((select role = 'owner' from public.group_memberships
-  where group_id = 'test-ledger' and user_id = auth.uid()), 'owner trigger');
+select pg_temp.login(1,true);
+select pg_temp.denied('select public.family_state()');
+select pg_temp.require(not exists(select from public.profiles),'guest');
+select pg_temp.login(1);
+select pg_temp.denied('select * from private.family_members');
+select pg_temp.denied('select private.member_name(auth.uid())');
+select pg_temp.denied('select pg_temp.report()');
+select pg_temp.denied('select pg_temp.act(''create'',''{"name":"A"}'')','P0001');
+select pg_temp.act('create','{"name":"Home","visibility":"details","share_by_default":true}');
+select set_config('test.owner',pg_temp.member()::text,true);
+select pg_temp.denied('select pg_temp.act(''leave'')','P0001');
+select pg_temp.denied('select pg_temp.act(''dissolve'',''{"family_id":null}'')','P0001');
+select pg_temp.denied('select public.family_report(current_date-366,current_date)','P0001');
+select pg_temp.rotate();
+select pg_temp.require(length(current_setting('test.token')) = 24,'token');
+select pg_temp.spend('before-member',1000);
+insert into public.categories(owner_id,id,name,color,icon,created_at,updated_at)
+  values(auth.uid(),'custom','Sushi','red','food',now(),now());
+insert into public.recurring_schedules(id,owner_id,amount_minor,currency,category_id,frequency,
+  start_date,next_occurrence,created_at,updated_at,shared_with_family,family_membership_id)
+  values('schedule',auth.uid(),500,'CAD','custom','daily',current_date,current_date,now(),now(),true,pg_temp.member());
 
-insert into public.categories (id, owner_id, name, icon, color, created_at, updated_at)
-values ('scheduled', auth.uid(), 'Rent', 'home', '#123456', now(), now()),
-       ('private', auth.uid(), 'Private', 'home', '#123456', now(), now());
-insert into public.recurring_schedules (id, owner_id, amount_minor, currency, category_id,
-  group_id, frequency, start_date, next_occurrence, created_at, updated_at)
-values ('test-schedule', auth.uid(), 500, 'CAD', 'scheduled', 'test-ledger',
-  'weekly', current_date, current_date, now(), now());
-insert into public.expenses (id, owner_id, amount_minor, currency, category_id, group_id,
-  expense_date, created_at, updated_at)
-values ('test-shared', auth.uid(), 500, 'CAD', 'food', 'test-ledger', current_date, now(), now()),
-       ('test-personal', auth.uid(), 100, 'CAD', 'private', null, current_date, now(), now());
+select pg_temp.login(2);
+select pg_temp.require(public.family_preview(current_setting('test.token')) = '{"name":"Home"}','preview');
+select pg_temp.apply_for_family();
+select set_config('test.request',public.family_state()#>>'{pending,id}',true);
+select pg_temp.require(public.family_state()->>'family' is null,'approval mandatory');
+select pg_temp.denied('select pg_temp.report()');
+select pg_temp.denied('select pg_temp.act(''rotate'')','P0001');
+select pg_temp.denied('select pg_temp.apply_for_family()','P0001');
+select pg_temp.act('cancel');
+select pg_temp.apply_for_family();
+select pg_temp.login(1);
+select pg_temp.require(public.family_state()::text not like '%private2%', 'no email in pending');
+select pg_temp.review('deny');
+select pg_temp.login(2);
+select pg_temp.require(public.family_state()->>'pending' is null, 'denied');
+select pg_temp.apply_for_family();
+select pg_temp.login(1);
+select pg_temp.review();
+select pg_temp.spend('visible',200);
+select pg_temp.spend('old date',500,'custom',true,current_date-3);
+select pg_temp.spend('offline before join',900,'custom',true,current_date,interval '1 hour');
+select pg_temp.spend('unshared',2100,'custom',false);
+select pg_temp.spend('deleted',400);
+update public.expenses set deleted_at = now() where id = 'deleted';
+update public.expenses set deleted_at = null where id = 'deleted';
+select pg_temp.require((select deleted_at is not null from public.expenses where id='deleted'),'tombstone');
+select pg_temp.login(2);
+select set_config('test.viewer',pg_temp.member()::text,true);
+select pg_temp.require(public.family_state()#>>'{family,invite}' is null
+  and public.family_state()::text not like '%private1%' and (public.family_state()->>'share_by_default')::boolean,
+  'member invite privacy and consent');
+select pg_temp.require(not exists(select from public.categories) and not exists(select from public.expenses)
+  and not exists(select from public.recurring_schedules) and (select count(*) from public.profiles)=1,'owner-only ledger');
+select pg_temp.denied('delete from public.expenses');
+select pg_temp.denied('select pg_temp.act(''rotate'')');
+select pg_temp.denied('select pg_temp.act(''dissolve'')');
+select pg_temp.denied('select pg_temp.act(''leave'',''{"family_id":"stale"}'')','P0001');
+select pg_temp.denied($q$insert into public.expenses(id,owner_id,category_id,amount_minor,currency,
+  recurring_schedule_id,expense_date,created_at,updated_at)
+  values ('x',auth.uid(),'custom',100,'CAD','schedule',current_date,now(),now())$q$,'23503');
+select pg_temp.require(pg_temp.report()#>>'{totals,0,amount_minor}'='200'
+  and pg_temp.report()->'categories'='[]' and pg_temp.report()->'transactions'='[]','only approved dates, totals only');
+select pg_temp.login(1);
+select pg_temp.act('preferences','{"visibility":"categories","paused":false,"share_by_default":false}');
+select pg_temp.login(2);
+select pg_temp.require(pg_temp.report()#>>'{categories,0,name}'='Sushi'
+  and pg_temp.report()->'transactions'='[]','categories without titles');
+select pg_temp.login(1);
+select pg_temp.act('preferences','{"visibility":"details","paused":false,"share_by_default":true}');
+select pg_temp.act('grant',jsonb_build_object('id',current_setting('test.viewer')));
+select pg_temp.login(2);
+select pg_temp.require(pg_temp.report()#>>'{transactions,0,title}' = 'Secret visible'
+  and jsonb_array_length(pg_temp.report()->'transactions')=1,'explicit grant');
+select pg_temp.login(1);
+select pg_temp.act('preferences','{"visibility":"details","paused":true,"share_by_default":true}');
+select pg_temp.login(2);
+select pg_temp.require(pg_temp.report()->'totals'='[]','pause');
+select pg_temp.login(1);
+select pg_temp.act('preferences','{"visibility":"details","paused":false,"share_by_default":true}');
+select pg_temp.login(3);
+select pg_temp.apply_for_family();
+select pg_temp.login(1);
+select pg_temp.review();
+select pg_temp.spend('new',350);
+select pg_temp.login(3);
+select pg_temp.require(pg_temp.report()#>>'{totals,0,amount_minor}'='350'
+  and pg_temp.report()->'transactions'='[]','new member limited to totals since join');
+select pg_temp.act('leave');
+select pg_temp.denied('select pg_temp.report()');
 
-select pg_temp.expect_denied('select token from private.legacy_group_invites');
-select pg_temp.expect_denied('select token from private.invite_links');
-select pg_temp.expect_denied('delete from private.approval_required');
-select pg_temp.expect_denied('update private.join_requests set denied = false');
-select pg_temp.expect_denied('delete from private.invite_attempts');
-select pg_temp.expect_denied('delete from public.group_memberships');
-select pg_temp.expect_denied($q$insert into public.group_memberships(group_id, user_id, role)
-  values ('test-ledger', '00000000-0000-4000-8000-000000000003', 'admin')$q$);
-select pg_temp.expect_denied('update public.group_memberships set role = ''admin''');
-select pg_temp.require(public.get_group_invite('test-ledger') =
-  '{"requires_approval":false,"token":null,"expires_at":null,"requests":[]}'::jsonb, 'direct by default');
-select set_config('test.old', public.create_group_invite('test-ledger')->>'token', true);
-select set_config('test.invite', public.create_group_invite('test-ledger')->>'token', true);
-select pg_temp.require(current_setting('test.invite') ~ '^[0-9A-F]{20}$', '80 bit invitation code');
-select pg_temp.require((public.get_group_invite('test-ledger')->>'expires_at')::timestamptz
-  between now() + interval '167 hours' and now() + interval '169 hours', 'seven days');
-select pg_temp.require(current_setting('test.old') <> current_setting('test.invite'), 'rotation');
-select pg_temp.require(public.accept_group_invite(current_setting('test.invite'))->>'status' =
-  'already_member', 'owner redemption');
-select pg_temp.require((select role = 'owner' from public.group_memberships
-  where group_id = 'test-ledger' and user_id = auth.uid()), 'owner not demoted');
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000003","is_anonymous":true}';
-select pg_temp.expect_denied($q$select public.accept_group_invite(current_setting('test.invite'))$q$);
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000003"}';
-select pg_temp.expect_denied($q$select public.get_group_invite('test-ledger')$q$);
-select pg_temp.require(not exists (select from public.expenses), 'outsider isolation');
-insert into public.expenses (id, owner_id, amount_minor, currency, category_id,
-  expense_date, created_at, updated_at)
-values ('other-expense', auth.uid(), 100, 'CAD', 'food', current_date, now(), now());
-insert into public.recurring_schedules (id, owner_id, amount_minor, currency, category_id,
-  frequency, start_date, next_occurrence, created_at, updated_at)
-values ('other-schedule', auth.uid(), 100, 'CAD', 'food', 'daily', current_date, current_date, now(), now());
-select pg_temp.expect_denied($q$update public.expenses set currency = 'invalid'$q$, '23514');
-select pg_temp.expect_denied($q$update public.recurring_schedules set next_occurrence = 'infinity'$q$, '23514');
-select pg_temp.expect_denied($q$update public.expenses set group_id = 'test-ledger'$q$);
-select pg_temp.expect_denied($q$update public.recurring_schedules set group_id = 'test-ledger'$q$);
-insert into public.expenses (id, owner_id, amount_minor, currency, category_id, expense_date,
-  recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at)
-values ('other-expense', auth.uid(), 100, 'CAD', 'food', current_date, 'other-schedule',
-  current_date, now(), now())
-on conflict (id) do update set recurring_schedule_id = excluded.recurring_schedule_id,
-  recurrence_occurrence_date = excluded.recurrence_occurrence_date;
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000002"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.old'))->>'status' = 'invalid', 'old link');
-select pg_temp.require(public.accept_group_invite('00000000-0000-4000-8000-000000000003')->>'status'
-  = 'invalid', 'legacy format');
-select pg_temp.require(public.accept_group_invite(lower(left(current_setting('test.invite'), 4)) || ' - ' ||
-  right(current_setting('test.invite'), 16)) = '{"status":"joined","group_id":"test-ledger"}'::jsonb, 'direct redemption');
-select pg_temp.require(public.accept_group_invite(current_setting('test.invite'))->>'status' =
-  'already_member', 'replay');
-select pg_temp.expect_denied($q$select public.create_group_invite('test-ledger')$q$);
-select pg_temp.expect_denied($q$select public.get_group_invite('test-ledger')$q$);
-select pg_temp.expect_denied($q$select public.revoke_group_invite('test-ledger')$q$);
-select pg_temp.require((select count(*) = 1 and min(id) = 'test-shared' from public.expenses), 'shared expenses only');
-select pg_temp.require((select count(*) = 1 and min(id) = 'scheduled' from public.categories), 'scheduled category only');
-
-insert into public.expenses (id, owner_id, amount_minor, currency, category_id, group_id,
-  expense_date, created_at, updated_at)
-values ('member-expense', auth.uid(), 100, 'CAD', 'food', 'test-ledger', current_date, now(), now());
-select pg_temp.expect_denied($q$update public.expenses set recurring_schedule_id = 'test-schedule',
-  recurrence_occurrence_date = current_date where id = 'member-expense'$q$);
-update public.expenses set amount_minor = 200;
-select pg_temp.require((select amount_minor = 500 from public.expenses where id = 'test-shared'), 'owner write isolation');
-select pg_temp.require((select amount_minor = 200 from public.expenses where id = 'member-expense'), 'member update');
-
--- Existing admins may share but can neither grant admin nor change policy.
-reset role;
-update public.group_memberships set role = 'admin'
-  where group_id = 'test-ledger' and user_id = auth.uid();
-set local role authenticated;
-select pg_temp.expect_denied($q$select public.set_group_invite_approval('test-ledger', true)$q$);
-select pg_temp.require(public.get_group_invite('test-ledger')->>'token' = current_setting('test.invite'), 'admin share');
-update public.expense_groups set owner_id = auth.uid() where id = 'test-ledger';
-select pg_temp.require((select owner_id <> auth.uid() from public.expense_groups
-  where id = 'test-ledger'), 'admin cannot take ownership');
-
--- The policy changes after sharing the token, before it is redeemed.
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select pg_temp.require(public.set_group_invite_approval('test-ledger', true)->>'token' =
-  current_setting('test.invite'), 'approval enabled without rotation');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000003"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.invite')) =
-  '{"status":"pending","group_id":"test-ledger","requester_ref":"0000000003"}'::jsonb, 'pending');
-select pg_temp.require(public.accept_group_invite(current_setting('test.invite'))->>'status' = 'pending', 'repeat pending');
-select pg_temp.require(not exists (select from public.expense_groups), 'pending cannot see group');
-select pg_temp.require(not exists (select from public.expenses where group_id = 'test-ledger'), 'pending cannot read');
-select pg_temp.expect_denied($q$update public.expenses set group_id = 'test-ledger'$q$);
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select pg_temp.require(jsonb_array_length(public.get_group_invite('test-ledger')->'requests') = 1,
-  'pending deduplicated');
-select pg_temp.require(public.get_group_invite('test-ledger')#>>'{requests,0,display_name}' = 'Tallo member'
-  and public.get_group_invite('test-ledger')#>>'{requests,0,requester_ref}' = '0000000003', 'private fallback');
-select set_config('test.request', public.get_group_invite('test-ledger')#>>'{requests,0,request_id}', true);
-insert into public.expense_groups(id, owner_id, name, color, created_at, updated_at)
-  values ('other-ledger', auth.uid(), 'Other', '#123456', now(), now());
-select pg_temp.expect_denied($q$select public.review_group_join_request(
-  'other-ledger', current_setting('test.request')::uuid, true)$q$, 'P0001');
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000002"}';
-select pg_temp.require(public.get_group_invite('test-ledger')->'requests' = '[]'::jsonb, 'owner only queue');
-select pg_temp.expect_denied($q$select public.review_group_join_request(
-  'test-ledger', current_setting('test.request')::uuid, true)$q$);
-select pg_temp.expect_denied($q$select public.set_group_invite_approval('test-ledger', false)$q$);
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select pg_temp.require(public.review_group_join_request('test-ledger', current_setting('test.request')::uuid,
-  true)->'requests' = '[]'::jsonb, 'owner approval');
-select pg_temp.expect_denied($q$select public.review_group_join_request(
-  'test-ledger', current_setting('test.request')::uuid, true)$q$, 'P0001');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000003"}';
-select pg_temp.require((select role = 'member' from public.group_memberships
-  where user_id = auth.uid() and group_id = 'test-ledger'), 'approval grants member only');
-select pg_temp.require(exists (select from public.expenses where id = 'test-shared'), 'approved access');
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000002"}';
-select set_config('test.from_admin', public.create_group_invite('test-ledger')->>'token', true);
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000004"}';
-update public.profiles set display_name = 'Alice' where id = auth.uid();
-select pg_temp.require(public.accept_group_invite(current_setting('test.from_admin'))->>'status' =
-  'pending', 'admin regeneration cannot bypass policy');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select pg_temp.require(public.get_group_invite('test-ledger')#>>'{requests,0,display_name}' = 'Alice', 'name');
-select set_config('test.request', public.get_group_invite('test-ledger')#>>'{requests,0,request_id}', true);
-select public.review_group_join_request('test-ledger', current_setting('test.request')::uuid, false);
-select pg_temp.require(public.get_group_invite('test-ledger')->'requests' = '[]'::jsonb, 'denied removed');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000004"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.from_admin'))->>'status' =
-  'denied', 'denied replay');
-select pg_temp.require(not exists (select from public.expense_groups), 'denied isolation');
-
--- Expired and removed issuers cannot admit members, even via a stale review.
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000005"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.from_admin'))->>'status' =
-  'pending', 'second pending');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select set_config('test.request', public.get_group_invite('test-ledger')#>>'{requests,0,request_id}', true);
-reset role;
-update private.invite_links set expires_at = now() - interval '1 minute'
-  where token = current_setting('test.from_admin');
-set local role authenticated;
-select pg_temp.expect_denied($q$select public.review_group_join_request(
-  'test-ledger', current_setting('test.request')::uuid, true)$q$, 'P0001');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000005"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.from_admin'))->>'status' =
-  'invalid', 'expired');
-reset role;
-update private.invite_links set expires_at = now() + interval '1 day'
-  where token = current_setting('test.from_admin');
-delete from public.group_memberships where group_id = 'test-ledger' and role = 'admin';
-set local role authenticated;
-select pg_temp.require(public.accept_group_invite(current_setting('test.from_admin'))->>'status' =
-  'invalid', 'issuer removed');
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select set_config('test.final', public.create_group_invite('test-ledger')->>'token', true);
-select pg_temp.expect_denied($q$select public.review_group_join_request(
-  'test-ledger', current_setting('test.request')::uuid, true)$q$, 'P0001');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000005"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.final'))->>'status' =
-  'pending', 'new link still gated');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-select set_config('test.request', public.get_group_invite('test-ledger')#>>'{requests,0,request_id}', true);
-select pg_temp.require(public.revoke_group_invite('test-ledger') =
-  '{"requires_approval":true,"token":null,"expires_at":null,"requests":[]}'::jsonb, 'revoke clears pending');
-select pg_temp.expect_denied($q$select public.review_group_join_request(
-  'test-ledger', current_setting('test.request')::uuid, true)$q$, 'P0001');
-select public.set_group_invite_approval('test-ledger', false);
-select set_config('test.direct', public.create_group_invite('test-ledger')->>'token', true);
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000005"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.final'))->>'status' =
-  'invalid', 'revoked');
-select pg_temp.require(public.accept_group_invite(current_setting('test.direct'))->>'status' =
-  'joined', 'direct after opt-out');
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000004"}';
-select pg_temp.require(public.accept_group_invite(current_setting('test.direct'))->>'status' =
-  'joined', 'reusable by another account');
-select public.accept_group_invite('bad-code') from generate_series(1, 20);
-select pg_temp.require(public.accept_group_invite(current_setting('test.direct'))->>'status' =
-  'rate_limited', 'per-user attempt limit');
-reset role;
-update private.invite_attempts set started_at = now() - interval '2 minutes' where user_id = auth.uid();
-set local role authenticated;
-select pg_temp.require(public.accept_group_invite(current_setting('test.direct'))->>'status' =
-  'already_member', 'budget recovers');
-
-set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001"}';
-update public.expense_groups set deleted_at = now() where id = 'test-ledger';
-select pg_temp.expect_denied($q$select public.create_group_invite('test-ledger')$q$);
-select pg_temp.require(public.accept_group_invite(current_setting('test.direct'))->>'status' =
-  'invalid', 'deleted group cannot be joined');
-
+-- Returning after disconnect must never restore access to the prior window.
+select pg_temp.apply_for_family();
+select pg_temp.login(1);
+select pg_temp.review();
+select pg_temp.login(3);
+select pg_temp.require(pg_temp.report()->'totals'='[]','no history on rejoin');
+select pg_temp.login(1);
+select pg_temp.spend('groceries',400,'category_food');
+update public.categories set archived=true,deleted_at=clock_timestamp() where id='custom';
+select pg_temp.login(2);
+select pg_temp.require(pg_temp.report()->'categories' @> '[{"name":"Food","amount_minor":400}]'
+  and pg_temp.report()->'categories' @> '[{"name":"Sushi"}]','local defaults and archived labels');
+select pg_temp.spend('partner',120);
+select pg_temp.login(1);
+select pg_temp.require(pg_temp.report()->'totals' @> '[{"amount_minor":120}]','partner contribution');
+select pg_temp.act('ungrant',jsonb_build_object('id',current_setting('test.viewer')));
+select pg_temp.login(2);
+select pg_temp.require(pg_temp.report()->'transactions' @> '[{"title":"Secret partner"}]'
+  and jsonb_array_length(pg_temp.report()->'transactions')=1,'grant revoked');
+select pg_temp.login(1);
+select pg_temp.act('remove',jsonb_build_object('id',current_setting('test.viewer')));
+select pg_temp.require(not (pg_temp.report()->'totals' @> '[{"amount_minor":120}]'),'removed contribution');
+select pg_temp.login(2);
+select pg_temp.denied('select pg_temp.report()');
+select pg_temp.require((select not shared_with_family and family_membership_id is null from public.expenses where id='partner'),'preserve personal data');
+select pg_temp.apply_for_family();
+select pg_temp.login(1);
+select pg_temp.act('revoke');
+select pg_temp.login(2);
+select pg_temp.denied('select pg_temp.apply_for_family()','P0001');
+select pg_temp.require(public.family_state()->>'pending' is null,'revoke cancels requests');
+select pg_temp.login(1);
+select pg_temp.rotate();
+select pg_temp.login(2);
+select pg_temp.apply_for_family();
+select pg_temp.login(1);
+select pg_temp.review();
+select pg_temp.login(2);
+select pg_temp.require(pg_temp.member()::text <> current_setting('test.viewer'),'fresh membership');
+select set_config('test.next_owner',pg_temp.member()::text,true);
+update public.expenses set shared_with_family=true, family_membership_id=current_setting('test.viewer')::uuid where id='partner';
+select pg_temp.require(not exists(select from public.expenses where shared_with_family),'stale membership upload private');
+select pg_temp.login(1);
+select pg_temp.act('transfer',jsonb_build_object('id',current_setting('test.next_owner')));
+select pg_temp.denied('select pg_temp.act(''dissolve'')');
+select pg_temp.login(2);
+select pg_temp.require(public.family_state()#>>'{family,invite}' is null,'transfer clears invite');
+select pg_temp.act('dissolve');
+select pg_temp.denied('select pg_temp.report()');
+select pg_temp.login(1);
+select pg_temp.denied('select pg_temp.report()');
+select pg_temp.require(not exists(select from public.expenses where shared_with_family)
+  and (select not shared_with_family from public.recurring_schedules where id='schedule'),'disconnect clears schedule and purchase flags');
+select pg_temp.require(exists(select from public.expenses where id='unshared'),'private purchase preserved');
 rollback;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  ChevronRight, FolderInput, KeyRound, LogOut, Pencil, Smartphone, Tags, type LucideIcon,
+  ChevronRight, FolderInput, KeyRound, LogOut, Pencil, Smartphone, Tags, Users, type LucideIcon,
 } from 'lucide-react-native';
 import { supabase } from '../cloud/supabase';
 import { Action, ErrorNotice, ScreenHeader, Sheet, ui } from '../components/Controls';
@@ -11,7 +11,7 @@ import { useSync } from '../context/SyncContext';
 import { colors, radii, spacing } from '../theme';
 import { GuestImportSheet, PasswordSheet, ProfileSheet } from './AccountSheets';
 
-interface SettingsScreenProps { onManageCategories: () => void; onOpenAuth: () => void }
+interface SettingsScreenProps { onFamily: () => void; onManageCategories: () => void; onOpenAuth: () => void }
 
 export function GuestImportPrompt() {
   const { offerGuestImport, dismissGuestImport } = useAuth();
@@ -33,7 +33,7 @@ function SettingRow({ label, icon: Icon, onPress }: { label: string; icon: Lucid
   );
 }
 
-export function SettingsScreen({ onManageCategories, onOpenAuth }: SettingsScreenProps) {
+export function SettingsScreen({ onFamily, onManageCategories, onOpenAuth }: SettingsScreenProps) {
   const { hasGuestData } = useExpenses();
   const { configured, signOut, user } = useAuth();
   const { state, syncNow } = useSync();
@@ -105,6 +105,7 @@ export function SettingsScreen({ onManageCategories, onOpenAuth }: SettingsScree
       )}
       {notice && <Text accessibilityLiveRegion="polite" style={ui.note}>{notice}</Text>}
       <View style={[ui.panel, styles.menu]}>
+        {configured && <SettingRow label="Family" icon={Users} onPress={onFamily} />}
         <SettingRow label="Categories" icon={Tags} onPress={onManageCategories} />
         {user && <>
           <SettingRow label="Change password" icon={KeyRound} onPress={() => { setNotice(null); setSheet('password'); }} />

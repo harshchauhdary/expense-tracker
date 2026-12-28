@@ -1,3 +1,4 @@
+import { FamilyProvider } from './src/context/FamilyContext';
 import { StatusBar } from 'expo-status-bar';
 import { SQLiteProvider } from 'expo-sqlite';
 import { Component, type PropsWithChildren, Suspense, useEffect, useState } from 'react';
@@ -17,7 +18,7 @@ export default function App() {
     <SafeAreaProvider>
       <StartupBoundary>
         <Suspense fallback={<LoadingScreen />}>
-          <SQLiteProvider databaseName="expense.db" onInit={migrateDatabase} useSuspense>
+          <SQLiteProvider databaseName="tallo.db" onInit={migrateDatabase} useSuspense>
             <AuthProvider>
               <InviteRouter />
             </AuthProvider>
@@ -49,7 +50,9 @@ function InviteRouter() {
   return (
     <ExpenseProvider>
       <SyncProvider>
-        <MainApp invite={invite} setInvite={setInvite} />
+        <FamilyProvider>
+          <MainApp invite={invite} setInvite={setInvite} />
+        </FamilyProvider>
         <StatusBar style="dark" />
       </SyncProvider>
     </ExpenseProvider>

@@ -4,11 +4,9 @@ import { serializeWrite, withWriteTransaction } from './transactions';
 import type {
   AddCategoryInput,
   AddExpenseInput,
-  AddGroupInput,
   AddRecurringScheduleInput,
   Category,
   Expense,
-  ExpenseGroup,
   ExpenseSnapshot,
   RecurringSchedule,
   RecurrenceFrequency,
@@ -23,7 +21,6 @@ interface CategoryRow {
   is_default: number;
   archived: number;
   sync_status: SyncStatus;
-  owner_id: string | null;
 }
 
 interface ExpenseRow {
@@ -32,30 +29,18 @@ interface ExpenseRow {
   currency: string;
   title: string | null;
   category_id: string;
-  group_id: string | null;
+  shared_with_family: number;
+  family_membership_id: string | null;
   expense_date: string;
   recurring_schedule_id: string | null;
   created_at: string;
   sync_status: SyncStatus;
-  owner_id: string | null;
 }
 
-interface GroupRow {
-  role: ExpenseGroup['role'] | null;
-  id: string;
-  name: string;
-  color: string;
-  member_count: number;
-  sync_status: SyncStatus;
-  owner_id: string | null;
-}
-
-export type SyncTable = 'categories' | 'expense_groups' | 'group_memberships' | 'recurring_schedules' | 'expenses';
+export type SyncTable = 'categories' | 'recurring_schedules' | 'expenses';
 export type SyncRecord = Record<string, string | number | boolean | null>;
 
-// A tombstone may be the last use of a shared category; its owner can then
-// become the only person allowed to pull that category. Never match an
-// inaccessible category by ID alone against another account's private data.
+// Never resolve a category ID against another account's private data.
 const REMOTE_CATEGORY = `COALESCE((
   SELECT id FROM categories WHERE id = ? AND (is_default = 1 OR owner_id = ?)
 ), 'category_other')`;
@@ -66,7 +51,8 @@ interface RecurringRow {
   currency: string;
   title: string | null;
   category_id: string;
-  group_id: string | null;
+  shared_with_family: number;
+  family_membership_id: string | null;
   frequency: RecurrenceFrequency;
   interval_count: number;
   start_date: string;
@@ -74,7 +60,6 @@ interface RecurringRow {
   end_date: string | null;
   paused: number;
   sync_status: SyncStatus;
-  owner_id: string | null;
 }
 
 function createId(prefix: string): string {
@@ -82,7 +67,7 @@ function createId(prefix: string): string {
   return randomUUID ? randomUUID() : `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 }
 
-function mapCategory(row: CategoryRow, userId: string | null): Category {
+function mapCategory(row: CategoryRow): Category {
   return {
     id: row.id,
     name: row.name,
@@ -91,47 +76,34 @@ function mapCategory(row: CategoryRow, userId: string | null): Category {
     isDefault: row.is_default === 1,
     archived: row.archived === 1,
     syncStatus: row.sync_status,
-    readOnly: !row.is_default && row.owner_id !== userId,
   };
 }
 
-function mapExpense(row: ExpenseRow, userId: string | null): Expense {
+function mapExpense(row: ExpenseRow): Expense {
   return {
     id: row.id,
     amountMinor: row.amount_minor,
     currency: row.currency,
     title: row.title,
     categoryId: row.category_id,
-    groupId: row.group_id,
+    sharedWithFamily: row.shared_with_family === 1,
+    familyMembershipId: row.family_membership_id,
     expenseDate: row.expense_date,
     recurringScheduleId: row.recurring_schedule_id,
     createdAt: row.created_at,
     syncStatus: row.sync_status,
-    readOnly: row.owner_id !== userId,
   };
 }
 
-function mapGroup(row: GroupRow, userId: string | null): ExpenseGroup {
-  const role = row.owner_id === userId ? 'owner' : row.role === 'admin' ? 'admin' : 'member';
-  return {
-    id: row.id,
-    name: row.name,
-    color: row.color,
-    memberCount: row.member_count,
-    syncStatus: row.sync_status,
-    role,
-    readOnly: role === 'member',
-  };
-}
-
-function mapRecurring(row: RecurringRow, userId: string | null): RecurringSchedule {
+function mapRecurring(row: RecurringRow): RecurringSchedule {
   return {
     id: row.id,
     amountMinor: row.amount_minor,
     currency: row.currency,
     title: row.title,
     categoryId: row.category_id,
-    groupId: row.group_id,
+    sharedWithFamily: row.shared_with_family === 1,
+    familyMembershipId: row.family_membership_id,
     frequency: row.frequency,
     intervalCount: row.interval_count,
     startDate: row.start_date,
@@ -139,54 +111,32 @@ function mapRecurring(row: RecurringRow, userId: string | null): RecurringSchedu
     endDate: row.end_date,
     paused: row.paused === 1,
     syncStatus: row.sync_status,
-    readOnly: row.owner_id !== userId,
   };
 }
 
 export class ExpenseRepository {
   constructor(private readonly db: SQLiteDatabase, private readonly owner: string | null = null) {}
 
-  async getSnapshot(userId: string | null = this.owner): Promise<ExpenseSnapshot> {
-    // A shared ledger grants read access to published rows, never to another
-    // account's offline edits or to guest rows awaiting explicit import.
-    const sharedGroups = 'SELECT group_id FROM group_memberships WHERE user_id = ?';
-    const visibleRecord = `(owner_id IS ? OR (
-      owner_id IS NOT NULL AND sync_status = 'synced' AND group_id IN (${sharedGroups})
-    ))`;
-    const sharedCategory = (source: 'expenses' | 'recurring_schedules') => `EXISTS (
-      SELECT 1 FROM ${source} r WHERE r.category_id = categories.id AND r.owner_id = categories.owner_id
-      AND r.deleted_at IS NULL AND r.sync_status = 'synced' AND r.group_id IN (${sharedGroups})
-    )`;
-    const [categoryRows, expenseRows, groupRows, recurringRows] = await Promise.all([
+  async getSnapshot(): Promise<ExpenseSnapshot> {
+    const [categories, expenses, recurringSchedules] = await Promise.all([
       this.db.getAllAsync<CategoryRow>(
-        // Archived labels still describe past expenses, including shared ones.
-        `SELECT * FROM categories WHERE is_default = 1 OR owner_id IS ? OR (
-          sync_status = 'synced' AND (${sharedCategory('expenses')} OR ${sharedCategory('recurring_schedules')})
-        ) ORDER BY is_default DESC, name`,
-        userId, userId, userId,
+        'SELECT * FROM categories WHERE is_default = 1 OR owner_id IS ? ORDER BY is_default DESC, name',
+        this.owner,
       ),
       this.db.getAllAsync<ExpenseRow>(
-        `SELECT * FROM expenses WHERE deleted_at IS NULL AND ${visibleRecord} ORDER BY expense_date DESC, created_at DESC`,
-        userId, userId,
-      ),
-      this.db.getAllAsync<GroupRow>(
-        `SELECT *, (SELECT role FROM group_memberships WHERE group_id = expense_groups.id AND user_id = ?) AS role
-         FROM expense_groups WHERE deleted_at IS NULL AND (
-          owner_id IS ? OR (sync_status = 'synced' AND id IN (${sharedGroups}))
-        ) ORDER BY created_at DESC`,
-        userId, userId, userId,
+        'SELECT * FROM expenses WHERE owner_id IS ? AND deleted_at IS NULL ORDER BY expense_date DESC, created_at DESC',
+        this.owner,
       ),
       this.db.getAllAsync<RecurringRow>(
-        `SELECT * FROM recurring_schedules WHERE deleted_at IS NULL AND ${visibleRecord} ORDER BY next_occurrence, created_at DESC`,
-        userId, userId,
+        'SELECT * FROM recurring_schedules WHERE owner_id IS ? AND deleted_at IS NULL ORDER BY next_occurrence, created_at DESC',
+        this.owner,
       ),
     ]);
 
     return {
-      categories: categoryRows.map(row => mapCategory(row, userId)),
-      expenses: expenseRows.map(row => mapExpense(row, userId)),
-      groups: groupRows.map(row => mapGroup(row, userId)),
-      recurringSchedules: recurringRows.map(row => mapRecurring(row, userId)),
+      categories: categories.map(mapCategory),
+      expenses: expenses.map(mapExpense),
+      recurringSchedules: recurringSchedules.map(mapRecurring),
     };
   }
 
@@ -206,31 +156,25 @@ export class ExpenseRepository {
       throw new Error('Enter an amount between $0.01 and $21,474,836.47.');
     }
     await this.requireAvailableCategory(db, input.categoryId);
-    if (input.groupId != null) {
-      const group = await db.getFirstAsync(
-        `SELECT id FROM expense_groups WHERE id = ? AND deleted_at IS NULL AND
-          (owner_id IS ? OR id IN (SELECT group_id FROM group_memberships WHERE user_id = ?))`,
-        input.groupId, this.owner, this.owner,
-      );
-      if (!group) throw new Error('This group is no longer available.');
-    }
   }
 
   async addExpense(input: AddExpenseInput): Promise<void> {
     const now = new Date().toISOString();
     await withWriteTransaction(this.db, async transaction => {
       await this.validateExpense(transaction, input);
+      const membershipId = this.sharingMembership(input.sharedWithFamily, input.familyMembershipId);
       await transaction.runAsync(
         `INSERT INTO expenses
-          (id, amount_minor, currency, title, category_id, group_id, expense_date,
+          (id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id, expense_date,
            recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at, owner_id, sync_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending')`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending')`,
         createId('expense'),
         input.amountMinor,
         input.currency,
         input.title?.trim() || null,
         input.categoryId,
-        input.groupId ?? null,
+        membershipId ? 1 : 0,
+        membershipId,
         input.expenseDate,
         now,
         now,
@@ -248,17 +192,19 @@ export class ExpenseRepository {
     }
     await withWriteTransaction(this.db, async transaction => {
       await this.validateExpense(transaction, input);
+      const membershipId = this.sharingMembership(input.sharedWithFamily, input.familyMembershipId);
       await transaction.runAsync(
         `INSERT INTO recurring_schedules
-          (id, amount_minor, currency, title, category_id, group_id, frequency, interval_count,
+          (id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id, frequency, interval_count,
            start_date, next_occurrence, end_date, paused, created_at, updated_at, owner_id, sync_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending')`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending')`,
         id,
         input.amountMinor,
         input.currency,
         input.title?.trim() || null,
         input.categoryId,
-        input.groupId ?? null,
+        membershipId ? 1 : 0,
+        membershipId,
         input.frequency,
         input.intervalCount ?? 1,
         input.expenseDate,
@@ -336,20 +282,38 @@ export class ExpenseRepository {
     });
   }
 
-  async addGroup(input: AddGroupInput): Promise<void> {
-    const now = new Date().toISOString();
-    if (!input.name.trim() || input.name.trim().length > 60) throw new Error('Use a group name of 1–60 characters.');
-    await serializeWrite(this.db, () => this.db.runAsync(
-      `INSERT INTO expense_groups
-        (id, name, color, member_count, created_at, updated_at, owner_id, sync_status)
-       VALUES (?, ?, ?, 1, ?, ?, ?, 'pending')`,
-      createId('group'),
-      input.name.trim(),
-      input.color,
-      now,
-      now,
-      this.owner,
+  // Bind opt-in to the current membership, never to a future family.
+  private sharingMembership(shared?: boolean, membershipId?: string | null): string | null {
+    if (!this.owner || shared !== true) return null;
+    if (!membershipId?.trim()) throw new Error('Join a family before sharing.');
+    return membershipId;
+  }
+
+  async setExpenseShared(id: string, shared: boolean, membershipId?: string | null): Promise<void> {
+    await this.setShared('expenses', id, shared, membershipId);
+  }
+
+  async setScheduleShared(id: string, shared: boolean, membershipId?: string | null): Promise<void> {
+    await this.setShared('recurring_schedules', id, shared, membershipId);
+  }
+
+  private async setShared(
+    table: 'expenses' | 'recurring_schedules',
+    id: string,
+    shared: boolean,
+    membershipId?: string | null,
+  ): Promise<void> {
+    if (!this.owner) throw new Error('Sign in to share with family.');
+    const target = this.sharingMembership(shared, membershipId);
+    // A generated occurrence has created_at === updated_at. Advance even
+    // same-millisecond edits so the server recognizes an explicit choice.
+    const result = await serializeWrite(this.db, () => this.db.runAsync(
+      `UPDATE ${table} SET shared_with_family = ?, family_membership_id = ?,
+         updated_at = MAX(?, strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds')), sync_status = 'pending'
+       WHERE id = ? AND owner_id = ? AND deleted_at IS NULL`,
+      target ? 1 : 0, target, new Date().toISOString(), id, this.owner,
     ));
+    if (!result.changes) throw new Error('Only the owner can change this record.');
   }
 
   async setSchedulePaused(id: string, paused: boolean, today = toDateKey(new Date())): Promise<void> {
@@ -407,16 +371,17 @@ export class ExpenseRepository {
           const now = new Date().toISOString();
           const result = await transaction.runAsync(
             `INSERT INTO expenses
-              (id, amount_minor, currency, title, category_id, group_id, expense_date,
+              (id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id, expense_date,
                recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at, owner_id, sync_status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
              ON CONFLICT(recurring_schedule_id, recurrence_occurrence_date) DO NOTHING`,
             `recurring:${schedule.id}:${occurrence}`,
             schedule.amount_minor,
             schedule.currency,
             schedule.title,
             schedule.category_id,
-            schedule.group_id,
+            schedule.shared_with_family,
+            schedule.family_membership_id,
             occurrence,
             schedule.id,
             occurrence,
@@ -434,13 +399,12 @@ export class ExpenseRepository {
           );
         }
 
+        // Advancing the cursor is not a template edit. A stale device must
+        // not present its old sharing preference as a new user decision.
         await transaction.runAsync(
-          `UPDATE recurring_schedules
-           SET next_occurrence = ?, updated_at = ?, sync_status = 'pending'
-           WHERE id = ?`,
-          occurrence,
-          new Date().toISOString(),
-          schedule.id,
+          `UPDATE recurring_schedules SET next_occurrence = ?, sync_status = 'pending'
+           WHERE id = ? AND owner_id IS ?`,
+          occurrence, schedule.id, this.owner,
         );
       }
     });
@@ -452,7 +416,6 @@ export class ExpenseRepository {
     const row = await this.db.getFirstAsync<{ present: number }>(
       `SELECT
         EXISTS(SELECT 1 FROM categories WHERE owner_id IS NULL AND is_default = 0 AND archived = 0) OR
-        EXISTS(SELECT 1 FROM expense_groups WHERE owner_id IS NULL AND deleted_at IS NULL) OR
         EXISTS(SELECT 1 FROM expenses WHERE owner_id IS NULL AND deleted_at IS NULL) OR
         EXISTS(SELECT 1 FROM recurring_schedules WHERE owner_id IS NULL AND deleted_at IS NULL)
         AS present`,
@@ -461,27 +424,27 @@ export class ExpenseRepository {
   }
 
   async claimLocalData(userId: string): Promise<void> {
+    if (!userId || userId !== this.owner) throw new Error('Sign in to import guest data.');
     await withWriteTransaction(this.db, async (transaction) => {
       await transaction.runAsync(
         `UPDATE categories SET owner_id = ?, sync_status = 'pending' WHERE owner_id IS NULL AND is_default = 0`,
         userId,
       );
+
       await transaction.runAsync(
-        `UPDATE expense_groups SET owner_id = ?, sync_status = 'pending' WHERE owner_id IS NULL`,
+        `UPDATE recurring_schedules SET owner_id = ?, shared_with_family = 0, family_membership_id = NULL, sync_status = 'pending' WHERE owner_id IS NULL`,
         userId,
       );
       await transaction.runAsync(
-        `UPDATE recurring_schedules SET owner_id = ?, sync_status = 'pending' WHERE owner_id IS NULL`,
-        userId,
-      );
-      await transaction.runAsync(
-        `UPDATE expenses SET owner_id = ?, sync_status = 'pending' WHERE owner_id IS NULL AND deleted_at IS NULL`,
+        `UPDATE expenses SET owner_id = ?, shared_with_family = 0, family_membership_id = NULL, sync_status = 'pending'
+         WHERE owner_id IS NULL AND deleted_at IS NULL`,
         userId,
       );
     });
   }
 
   async getPendingRecords(table: SyncTable, userId: string): Promise<SyncRecord[]> {
+    if (!userId || userId !== this.owner) throw new Error('The active account has changed.');
     if (table === 'categories') {
       const rows = await this.db.getAllAsync<SyncRecord>(
         `SELECT owner_id, id, name, icon, color, is_default, archived,
@@ -497,52 +460,39 @@ export class ExpenseRepository {
       }));
     }
 
-    if (table === 'expense_groups') {
-      return this.db.getAllAsync<SyncRecord>(
-        `SELECT owner_id, id, name, color, created_at, updated_at, deleted_at
-         FROM expense_groups WHERE owner_id = ? AND sync_status = 'pending'`,
-        userId,
-      );
-    }
-
     if (table === 'recurring_schedules') {
       const rows = await this.db.getAllAsync<SyncRecord>(
-        `SELECT owner_id, id, amount_minor, currency, title, category_id, group_id,
+        `SELECT owner_id, id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id,
                 frequency, interval_count, start_date, next_occurrence, end_date,
                 paused, created_at, updated_at, deleted_at
          FROM recurring_schedules WHERE owner_id = ? AND sync_status = 'pending'`,
         userId,
       );
-      return rows.map((row) => ({ ...row, paused: row.paused === 1 }));
+      return rows.map((row) => ({ ...row, paused: row.paused === 1, shared_with_family: row.shared_with_family === 1 }));
     }
 
-    if (table === 'expenses') {
-      return this.db.getAllAsync<SyncRecord>(
-        `SELECT owner_id, id, amount_minor, currency, title, category_id, group_id,
-                expense_date, recurring_schedule_id, recurrence_occurrence_date,
-                created_at, updated_at, deleted_at
-         FROM expenses WHERE owner_id = ? AND sync_status = 'pending'`,
-        userId,
-      );
-    }
-
-    return [];
+    const rows = await this.db.getAllAsync<SyncRecord>(
+      `SELECT owner_id, id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id,
+              expense_date, recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at, deleted_at
+       FROM expenses WHERE owner_id = ? AND sync_status = 'pending'`,
+      userId,
+    );
+    return rows.map(row => ({ ...row, shared_with_family: row.shared_with_family === 1 }));
   }
 
   async markRecordsSynced(table: SyncTable, records: SyncRecord[]): Promise<void> {
-    if (table === 'group_memberships' || records.length === 0) return;
+    if (records.length === 0) return;
     await withWriteTransaction(this.db, async (transaction) => {
       for (const record of records) {
+        if (record.owner_id !== this.owner || !this.owner) throw new Error('The active account has changed.');
         // A second local edit can share the same millisecond as the upload.
         const version = table === 'expenses'
-          ? { sql: 'AND deleted_at IS ?', args: [record.deleted_at] }
+          ? { sql: 'AND deleted_at IS ? AND family_membership_id IS ?', args: [record.deleted_at, record.family_membership_id] }
           : table === 'recurring_schedules'
-            ? { sql: 'AND paused = ? AND next_occurrence = ? AND category_id = ?',
-                args: [record.paused ? 1 : 0, record.next_occurrence, record.category_id] }
-            : table === 'categories'
-              ? { sql: 'AND name = ? AND icon = ? AND color = ? AND archived = ?',
-                  args: [record.name, record.icon, record.color, record.archived ? 1 : 0] }
-              : { sql: '', args: [] };
+            ? { sql: 'AND paused = ? AND next_occurrence = ? AND category_id = ? AND family_membership_id IS ?',
+                args: [record.paused ? 1 : 0, record.next_occurrence, record.category_id, record.family_membership_id] }
+            : { sql: 'AND name = ? AND icon = ? AND color = ? AND archived = ?',
+                  args: [record.name, record.icon, record.color, record.archived ? 1 : 0] };
         await transaction.runAsync(
           `UPDATE ${table} SET sync_status = 'synced' WHERE id = ? AND updated_at = ? AND owner_id = ? ${version.sql}`,
           String(record.id),
@@ -571,32 +521,14 @@ export class ExpenseRepository {
     ));
   }
 
-  async applyRemoteRecords(table: SyncTable, records: SyncRecord[], userId?: string): Promise<void> {
-    if (records.length === 0 && table !== 'group_memberships') return;
-    await withWriteTransaction(this.db, async (transaction) => {
-      if (table === 'group_memberships' && userId) {
-        // This table is a full, RLS-filtered snapshot. Joining a group grants
-        // access to older history, so reset *both* dependent cursors durably
-        // before a failed pull or app restart can lose that history.
-        const accessKey = `access:${userId}`;
-        const groupIds = records.filter(row => row.user_id === userId).map(row => String(row.group_id)).sort();
-        const access = JSON.stringify(groupIds);
-        const last = await transaction.getFirstAsync<{ value: string }>(
-          'SELECT value FROM sync_state WHERE key = ?', accessKey,
-        );
-        if (last?.value !== access) {
-          await transaction.runAsync(
-            'DELETE FROM sync_state WHERE key IN (?, ?)',
-            `cursor:${userId}:expenses`, `cursor:${userId}:recurring_schedules`,
-          );
-          await transaction.runAsync('INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)', accessKey, access);
-        }
-        await transaction.runAsync('DELETE FROM group_memberships WHERE user_id = ?', userId);
-        for (const id of groupIds) {
-          await transaction.runAsync('DELETE FROM group_memberships WHERE group_id = ?', id);
-        }
-      }
+  async applyRemoteRecords(table: SyncTable, records: SyncRecord[], userId = this.owner): Promise<void> {
+    if (!userId || userId !== this.owner) throw new Error('The active account has changed.');
+    if (!records.length) return;
+    // The cloud may have forced a stale membership back to private, even if
+    // this device's clock runs ahead. Honor that result unless edited locally.
+    await withWriteTransaction(this.db, async transaction => {
       for (const row of records) {
+        if (row.owner_id !== userId) throw new Error('Unexpected owner in personal sync.');
         if (table === 'categories') {
           await transaction.runAsync(
             `INSERT INTO categories
@@ -606,8 +538,7 @@ export class ExpenseRepository {
                owner_id = excluded.owner_id, name = excluded.name, icon = excluded.icon,
                color = excluded.color, is_default = excluded.is_default,
                archived = excluded.archived, updated_at = excluded.updated_at, sync_status = 'synced'
-             WHERE categories.owner_id = excluded.owner_id AND categories.sync_status = 'synced'
-               AND julianday(excluded.updated_at) >= julianday(categories.updated_at)`,
+             WHERE categories.owner_id = excluded.owner_id AND categories.sync_status = 'synced'`,
             row.owner_id,
             row.id,
             row.name,
@@ -618,57 +549,22 @@ export class ExpenseRepository {
             row.created_at,
             row.updated_at,
           );
-        } else if (table === 'expense_groups') {
-          await transaction.runAsync(
-            `INSERT INTO expense_groups
-              (owner_id, id, name, color, member_count, created_at, updated_at, deleted_at, sync_status)
-             VALUES (?, ?, ?, ?, 1, ?, ?, ?, 'synced')
-             ON CONFLICT(id) DO UPDATE SET
-               owner_id = excluded.owner_id, name = excluded.name, color = excluded.color,
-               updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, sync_status = 'synced'
-             WHERE expense_groups.owner_id = excluded.owner_id AND expense_groups.sync_status = 'synced'
-               AND julianday(excluded.updated_at) >= julianday(expense_groups.updated_at)`,
-            row.owner_id,
-            row.id,
-            row.name,
-            row.color,
-            row.created_at,
-            row.updated_at,
-            row.deleted_at,
-          );
-        } else if (table === 'group_memberships') {
-          await transaction.runAsync(
-            `INSERT INTO group_memberships
-              (group_id, user_id, role, display_name, joined_at, updated_at, sync_status)
-             VALUES (?, ?, ?, ?, ?, ?, 'synced')
-             ON CONFLICT(group_id, user_id) DO UPDATE SET
-               role = excluded.role, display_name = excluded.display_name,
-               updated_at = excluded.updated_at, sync_status = 'synced'
-             WHERE excluded.updated_at >= group_memberships.updated_at`,
-            row.group_id,
-            row.user_id,
-            row.role,
-            row.display_name,
-            row.joined_at,
-            row.updated_at,
-          );
         } else if (table === 'recurring_schedules') {
           await transaction.runAsync(
             `INSERT INTO recurring_schedules
-              (owner_id, id, amount_minor, currency, title, category_id, group_id, frequency,
+              (owner_id, id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id, frequency,
                interval_count, start_date, next_occurrence, end_date, paused, created_at,
                updated_at, deleted_at, sync_status)
-             VALUES (?, ?, ?, ?, ?, ${REMOTE_CATEGORY}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')
+             VALUES (?, ?, ?, ?, ?, ${REMOTE_CATEGORY}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')
              ON CONFLICT(id) DO UPDATE SET
                owner_id = excluded.owner_id, amount_minor = excluded.amount_minor,
                currency = excluded.currency, title = excluded.title, category_id = excluded.category_id,
-               group_id = excluded.group_id, frequency = excluded.frequency,
+               shared_with_family = excluded.shared_with_family, family_membership_id = excluded.family_membership_id, frequency = excluded.frequency,
                interval_count = excluded.interval_count, start_date = excluded.start_date,
                next_occurrence = excluded.next_occurrence, end_date = excluded.end_date,
                paused = excluded.paused, updated_at = excluded.updated_at,
                deleted_at = excluded.deleted_at, sync_status = 'synced'
-             WHERE recurring_schedules.owner_id = excluded.owner_id AND recurring_schedules.sync_status = 'synced'
-               AND julianday(excluded.updated_at) >= julianday(recurring_schedules.updated_at)`,
+             WHERE recurring_schedules.owner_id = excluded.owner_id AND recurring_schedules.sync_status = 'synced'`,
             row.owner_id,
             row.id,
             row.amount_minor,
@@ -676,7 +572,8 @@ export class ExpenseRepository {
             row.title,
             row.category_id,
             row.owner_id,
-            row.group_id,
+            row.shared_with_family === true ? 1 : 0,
+            row.family_membership_id ?? null,
             row.frequency,
             row.interval_count,
             row.start_date,
@@ -688,21 +585,27 @@ export class ExpenseRepository {
             row.deleted_at,
           );
         } else if (table === 'expenses') {
+          if (row.recurring_schedule_id != null) {
+            const schedule = await transaction.getFirstAsync(
+              'SELECT id FROM recurring_schedules WHERE id = ? AND owner_id = ?',
+              row.recurring_schedule_id, userId,
+            );
+            if (!schedule) throw new Error('Missing personal schedule.');
+          }
           await transaction.runAsync(
             `INSERT INTO expenses
-              (owner_id, id, amount_minor, currency, title, category_id, group_id, expense_date,
+              (owner_id, id, amount_minor, currency, title, category_id, shared_with_family, family_membership_id, expense_date,
                recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at,
                deleted_at, sync_status)
-             VALUES (?, ?, ?, ?, ?, ${REMOTE_CATEGORY}, ?, ?, ?, ?, ?, ?, ?, 'synced')
+             VALUES (?, ?, ?, ?, ?, ${REMOTE_CATEGORY}, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')
              ON CONFLICT DO UPDATE SET
                id = excluded.id, amount_minor = excluded.amount_minor,
                currency = excluded.currency, title = excluded.title, category_id = excluded.category_id,
-               group_id = excluded.group_id, expense_date = excluded.expense_date,
+               shared_with_family = excluded.shared_with_family, family_membership_id = excluded.family_membership_id, expense_date = excluded.expense_date,
                recurring_schedule_id = excluded.recurring_schedule_id,
                recurrence_occurrence_date = excluded.recurrence_occurrence_date,
                updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, sync_status = 'synced'
-             WHERE expenses.owner_id = excluded.owner_id AND expenses.sync_status = 'synced'
-               AND (excluded.deleted_at IS NOT NULL OR julianday(excluded.updated_at) >= julianday(expenses.updated_at))`,
+             WHERE expenses.owner_id = excluded.owner_id AND expenses.sync_status = 'synced'`,
             row.owner_id,
             row.id,
             row.amount_minor,
@@ -710,7 +613,8 @@ export class ExpenseRepository {
             row.title,
             row.category_id,
             row.owner_id,
-            row.group_id,
+            row.shared_with_family === true ? 1 : 0,
+            row.family_membership_id ?? null,
             row.expense_date,
             row.recurring_schedule_id,
             row.recurrence_occurrence_date,
@@ -719,16 +623,6 @@ export class ExpenseRepository {
             row.deleted_at,
           );
         }
-      }
-
-      if (table === 'group_memberships') {
-        await transaction.execAsync(`
-          UPDATE expense_groups
-          SET member_count = MAX(1, (
-            SELECT COUNT(*) FROM group_memberships
-            WHERE group_memberships.group_id = expense_groups.id
-          ));
-        `);
       }
     });
   }

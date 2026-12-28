@@ -1,3 +1,5 @@
+import { useFamily } from '../context/FamilyContext';
+import { summarizeFamily } from '../domain/familyReport';
 import { StyleSheet, Text, View } from 'react-native';
 import { CategoryBadge } from '../components/CategoryBadge';
 import { Sheet, type ModalProps, ui } from '../components/Controls';
@@ -8,7 +10,9 @@ import { colors, radii } from '../theme';
 
 export function InsightsModal({ visible, onClose }: ModalProps) {
   const { categories, expenses } = useExpenses();
+  const { combined } = useFamily();
   if (!visible) return null;
+  if (combined) return <FamilyInsights onClose={onClose} />;
   const now = new Date();
   const today = toDateKey(now);
   const start = today.slice(0, 7) + '-01';
@@ -58,6 +62,41 @@ export function InsightsModal({ visible, onClose }: ModalProps) {
       })}
     </Sheet>
   );
+}
+
+function FamilyInsights({ onClose }: { onClose: () => void }) {
+  const { family, report } = useFamily();
+  const people = new Map(family?.family?.members.map(m => [m.id, m.self ? 'You' : m.name]));
+  if (!report) return null;
+  const now = new Date();
+  const { summary, members, categories, undisclosed } = summarizeFamily(report, now);
+  const bars = (values: Map<string, number>, labels?: Map<string, string>) =>
+    Array.from(values).sort((a, b) => b[1] - a[1]).map(([id, amount]) => (
+      <View key={id} style={styles.breakdownRow}>
+        <View style={ui.grow}>
+          <View style={styles.labels}>
+            <Text style={styles.name}>{labels ? labels.get(id) || 'Member' : id}</Text>
+            <Text style={styles.metricLabel}>{formatMoney(amount)}</Text>
+          </View>
+          <View style={styles.track}>
+            <View style={[styles.bar, { backgroundColor: colors.primary, width: `${100 * amount / summary.month}%` }]} />
+          </View>
+        </View>
+      </View>
+    ));
+  return <Sheet title="Family insights" onClose={onClose}>
+    <View style={styles.totalCard}>
+      <Text style={styles.totalLabel}>{now.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' })}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={styles.totalAmount}>{formatMoney(summary.month)}</Text>
+    </View>
+    {summary.month ? <>
+      <Text style={ui.heading}>By person</Text>
+      {bars(members, people)}
+      <Text style={[ui.heading, { marginTop: 24 }]}>By category</Text>
+      {bars(categories)}
+      {undisclosed > 0 && <Text style={ui.note}>Category not shared · {formatMoney(undisclosed)}</Text>}
+    </> : <Text style={ui.subtitle}>No spending shared this month</Text>}
+  </Sheet>;
 }
 
 const styles = StyleSheet.create({

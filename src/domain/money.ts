@@ -20,7 +20,6 @@ export function parseAmountToMinorUnits(value: string): number | null {
 }
 
 export function formatMoney(amountMinor: number, currency = 'CAD'): string {
-  // Older shared records may predate the cloud currency constraint.
   if (!/^[A-Za-z]{3}$/.test(currency)) return '—';
   return new Intl.NumberFormat('en-CA', {
     style: 'currency',
@@ -29,7 +28,7 @@ export function formatMoney(amountMinor: number, currency = 'CAD'): string {
   }).format(amountMinor / 100);
 }
 
-export function spendingSummary(expenses: Expense[], now = new Date()): SpendingSummary {
+export function spendingSummary(expenses: Pick<Expense, "expenseDate" | "amountMinor">[], now = new Date()): SpendingSummary {
   const today = toDateKey(now);
   const weekStart = toDateKey(startOfWeek(now));
   const monthStart = `${today.slice(0, 7)}-01`;

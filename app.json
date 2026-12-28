@@ -1,18 +1,18 @@
 {
   "expo": {
     "name": "Tallo",
-    "slug": "expense",
-    "version": "1.1.0",
+    "slug": "tallo",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "scheme": ["tallo", "expense"],
+    "scheme": "tallo-family",
     "ios": {
       "supportsTablet": true
     },
     "android": {
-      "package": "com.hasti.expense",
-      "versionCode": 3,
+      "package": "com.harshch.tallo",
+      "versionCode": 4,
       "intentFilters": [{
         "action": "VIEW",
         "autoVerify": true,

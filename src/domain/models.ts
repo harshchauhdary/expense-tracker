@@ -3,7 +3,6 @@ export type SyncStatus = 'pending' | 'synced';
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 export interface Category {
-  readOnly?: boolean;
   id: string;
   name: string;
   icon: string;
@@ -13,24 +12,14 @@ export interface Category {
   syncStatus: SyncStatus;
 }
 
-export interface ExpenseGroup {
-  readOnly?: boolean;
-  role?: 'owner' | 'admin' | 'member';
-  id: string;
-  name: string;
-  color: string;
-  memberCount: number;
-  syncStatus: SyncStatus;
-}
-
 export interface Expense {
-  readOnly?: boolean;
   id: string;
   amountMinor: number;
   currency: string;
   title: string | null;
   categoryId: string;
-  groupId: string | null;
+  sharedWithFamily: boolean;
+  familyMembershipId: string | null;
   expenseDate: string;
   recurringScheduleId: string | null;
   createdAt: string;
@@ -38,13 +27,13 @@ export interface Expense {
 }
 
 export interface RecurringSchedule {
-  readOnly?: boolean;
   id: string;
   amountMinor: number;
   currency: string;
   title: string | null;
   categoryId: string;
-  groupId: string | null;
+  sharedWithFamily: boolean;
+  familyMembershipId: string | null;
   frequency: RecurrenceFrequency;
   intervalCount: number;
   startDate: string;
@@ -57,7 +46,6 @@ export interface RecurringSchedule {
 export interface ExpenseSnapshot {
   categories: Category[];
   expenses: Expense[];
-  groups: ExpenseGroup[];
   recurringSchedules: RecurringSchedule[];
 }
 
@@ -66,7 +54,8 @@ export interface AddExpenseInput {
   currency: string;
   title?: string;
   categoryId: string;
-  groupId?: string | null;
+  sharedWithFamily?: boolean;
+  familyMembershipId?: string | null;
   expenseDate: string;
 }
 
@@ -79,10 +68,5 @@ export interface AddRecurringScheduleInput extends AddExpenseInput {
 export interface AddCategoryInput {
   name: string;
   icon: string;
-  color: string;
-}
-
-export interface AddGroupInput {
-  name: string;
   color: string;
 }

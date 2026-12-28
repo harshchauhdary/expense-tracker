@@ -111,71 +111,119 @@ describe('SQLite expense repository', () => {
     assert.deepEqual((await repository.getSnapshot()).expenses.map(e => e.expenseDate), ['2026-03-31', '2026-01-31']);
   });
 
-  it('repairs legacy defaults without exposing custom categories to guests', async () => {
-    await repository.addCategory({ name: 'Private', icon: 'P', color: '#ffffff' });
-    await adapter.execAsync("UPDATE categories SET owner_id = 'old'; PRAGMA user_version = 2;");
-    await migrateDatabase(adapter as unknown as SQLiteDatabase);
-    assert.equal((await repository.getSnapshot()).categories.length, 7);
-    assert.equal((await account('old').getSnapshot()).categories.length, 8);
-    assert.equal((await account('new').getSnapshot()).categories.length, 7);
-  });
-
   it('isolates pending writes immediately, and transfers only guest data on explicit import', async () => {
     const alice = account('alice');
     const bob = account('bob');
     await alice.addExpense(lunch);
-    await alice.addGroup({ name: 'Private group', color: '#aaaaaa' });
     await alice.addCategory({ name: 'Private category', icon: 'P', color: '#aaaaaa' });
-    await repository.addExpense({ ...lunch, title: 'Guest' });
+    await repository.addExpense({ ...lunch, title: 'Guest', sharedWithFamily: true, familyMembershipId: 'old' });
+    await repository.addRecurringSchedule({ ...lunch, frequency: 'daily', sharedWithFamily: true, familyMembershipId: 'old' });
     const mine = await alice.getSnapshot();
     assert.equal(mine.expenses.length, 1);
     assert.equal((await bob.getSnapshot()).expenses.length, 0);
-    assert.equal((await repository.getSnapshot()).groups.length, 0);
     assert.equal((await repository.getSnapshot()).categories.length, 7);
     await assert.rejects(bob.deleteExpense(mine.expenses[0].id), /owner/);
-    await assert.rejects(bob.addExpense({ ...lunch, groupId: mine.groups[0].id }), /group/);
     await assert.rejects(bob.addExpense({ ...lunch, categoryId: mine.categories.at(-1)!.id }), /category/);
     assert.equal(await bob.hasGuestData(), true);
     await bob.claimLocalData('bob');
     assert.equal(await bob.hasGuestData(), false);
     assert.equal((await bob.getPendingRecords('categories', 'bob')).length, 0);
-    assert.equal((await bob.getPendingRecords('expenses', 'bob'))[0].title, 'Guest');
+    const imported = await bob.getSnapshot();
+    assert.ok(imported.expenses.some(item => item.title === 'Guest'));
+    assert.ok(imported.expenses.every(item => !item.sharedWithFamily && !item.familyMembershipId));
+    assert.equal(imported.recurringSchedules[0].sharedWithFamily, false);
+    assert.equal(imported.recurringSchedules[0].familyMembershipId, null);
     assert.equal((await alice.getPendingRecords('expenses', 'alice')).length, 1);
     assert.equal((await repository.getSnapshot()).expenses.length, 0);
   });
 
-  it('materializes only owned schedules and restores history on a new membership', async () => {
+  it('shares only explicitly selected occurrences and applies schedule changes to future dates', async () => {
     const alice = account('alice');
     const bob = account('bob');
-    await alice.addGroup({ name: 'Family', color: '#123456' });
-    const groupId = (await alice.getSnapshot()).groups[0].id;
-    await alice.addRecurringSchedule({ ...lunch, frequency: 'daily', groupId });
-    for (const table of ['expense_groups', 'recurring_schedules', 'expenses'] as const) {
-      await alice.markRecordsSynced(table, await alice.getPendingRecords(table, 'alice'));
-    }
-    const now = new Date().toISOString();
-    await bob.setSyncCursor('bob', 'expenses', now);
-    await bob.setSyncCursor('bob', 'recurring_schedules', now);
-    const members = [{ group_id: groupId, user_id: 'bob', role: 'member', display_name: null, joined_at: now, updated_at: now }];
-    await bob.applyRemoteRecords('group_memberships', members, 'bob');
-    assert.match(await bob.getSyncCursor('bob', 'expenses'), /^1970/);
-    assert.match(await bob.getSyncCursor('bob', 'recurring_schedules'), /^1970/);
-    const shared = await bob.getSnapshot();
-    assert.ok(shared.expenses[0].readOnly && shared.recurringSchedules[0].readOnly && shared.groups[0].readOnly);
-    await assert.rejects(bob.setSchedulePaused(shared.recurringSchedules[0].id, true), /owner/);
-    await assert.rejects(bob.deleteExpense(shared.expenses[0].id), /owner/);
+    await alice.addRecurringSchedule({ ...lunch, frequency: 'daily', sharedWithFamily: true, familyMembershipId: 'first' });
+    const { expenses: [original], recurringSchedules: [plan] } = await alice.getSnapshot();
+    assert.equal(original.familyMembershipId, 'first');
+    assert.ok(plan.sharedWithFamily && original.sharedWithFamily);
+    await assert.rejects(bob.setScheduleShared(plan.id, true, 'someone-else'), /owner/);
+    await assert.rejects(bob.setExpenseShared(original.id, true, 'someone-else'), /owner/);
+    await assert.rejects(alice.setExpenseShared(original.id, true), /family/);
     assert.equal(await bob.materializeDueRecurring('2026-01-13'), 0);
-    assert.equal(await repository.materializeDueRecurring('2026-01-13'), 0);
-    assert.equal(await alice.materializeDueRecurring('2026-01-13'), 1);
-    const pending = await alice.getPendingRecords('expenses', 'alice');
-    assert.equal(pending[0].id, `recurring:${shared.recurringSchedules[0].id}:2026-01-13`);
-    assert.equal((await bob.getSnapshot()).expenses.length, 1);
-    await bob.setSyncCursor('bob', 'expenses', now);
-    await bob.applyRemoteRecords('group_memberships', members, 'bob');
-    assert.equal(await bob.getSyncCursor('bob', 'expenses'), now);
-    await bob.applyRemoteRecords('group_memberships', [], 'bob');
-    assert.equal((await bob.getSnapshot()).groups.length, 0);
     assert.equal((await bob.getSnapshot()).expenses.length, 0);
+    await alice.setScheduleShared(plan.id, false);
+    assert.equal(await alice.materializeDueRecurring('2026-01-13'), 1);
+    const { expenses: [second, first] } = await alice.getSnapshot();
+    assert.equal(second.id, `recurring:${plan.id}:2026-01-13`);
+    assert.equal(second.sharedWithFamily, false);
+    assert.equal(first.sharedWithFamily, true);
+    await alice.setExpenseShared(first.id, false);
+    await alice.setScheduleShared(plan.id, true, 'second');
+    await alice.materializeDueRecurring('2026-01-14');
+    assert.deepEqual((await alice.getSnapshot()).expenses.map(item => item.familyMembershipId), ['second', null, null]);
+    await alice.deleteExpense(first.id);
+    await assert.rejects(alice.setExpenseShared(first.id, true, 'second'), /owner/);
+  });
+
+  it('keeps a visibility edit pending during sync and accepts a server-side privacy reset', async () => {
+    const alice = account('alice');
+    await alice.addExpense(lunch);
+    const [privateRow] = await alice.getPendingRecords('expenses', 'alice');
+    assert.equal(privateRow.shared_with_family, false);
+    await alice.setExpenseShared(String(privateRow.id), true, 'first');
+    const [shared] = await alice.getPendingRecords('expenses', 'alice');
+    assert.equal(shared.shared_with_family, true);
+    assert.equal(shared.family_membership_id, 'first');
+    await alice.markRecordsSynced('expenses', [{ ...privateRow, updated_at: shared.updated_at }]);
+    await alice.applyRemoteRecords('expenses', [privateRow]);
+    assert.equal((await alice.getSnapshot()).expenses[0].syncStatus, 'pending');
+    await alice.markRecordsSynced('expenses', [shared]);
+    await alice.applyRemoteRecords('expenses', [privateRow]);
+    assert.equal((await alice.getSnapshot()).expenses[0].sharedWithFamily, false);
+  });
+
+  it('distinguishes automatic schedule advancement from explicit privacy changes', async () => {
+    const alice = account('alice');
+    await alice.addRecurringSchedule({ ...lunch, frequency: 'weekly' });
+    const [initial] = await alice.getPendingRecords('recurring_schedules', 'alice');
+    assert.equal(initial.shared_with_family, false);
+    await alice.materializeDueRecurring('2026-01-19');
+    const [advanced] = await alice.getPendingRecords('recurring_schedules', 'alice');
+    assert.equal(advanced.updated_at, initial.updated_at);
+    await alice.markRecordsSynced('recurring_schedules', [initial]);
+    await alice.setScheduleShared(String(initial.id), true, 'current');
+    const [changed] = await alice.getPendingRecords('recurring_schedules', 'alice');
+    assert.ok(Date.parse(String(changed.updated_at)) > Date.parse(String(initial.updated_at)));
+    await alice.markRecordsSynced('recurring_schedules', [{ ...advanced, updated_at: changed.updated_at }]);
+    assert.equal((await alice.getPendingRecords('recurring_schedules', 'alice')).length, 1);
+
+    const [generated] = await alice.getPendingRecords('expenses', 'alice');
+    assert.equal(generated.created_at, generated.updated_at);
+    await alice.setExpenseShared(String(generated.id), true, 'current');
+    const edited = (await alice.getPendingRecords('expenses', 'alice')).find(row => row.id === generated.id)!;
+    assert.notEqual(edited.updated_at, edited.created_at);
+  });
+
+  it('round-trips signed-in sharing settings without storing anyone else’s records', async () => {
+    const alice = account('alice');
+    await alice.addRecurringSchedule({ ...lunch, frequency: 'weekly', sharedWithFamily: true, familyMembershipId: 'member' });
+    const [schedule] = await alice.getPendingRecords('recurring_schedules', 'alice');
+    const [expense] = await alice.getPendingRecords('expenses', 'alice');
+    assert.equal(schedule.shared_with_family, true);
+    assert.equal(expense.shared_with_family, true);
+    const otherDevice = new NodeSqliteAdapter();
+    try {
+      const db = otherDevice as unknown as SQLiteDatabase;
+      await migrateDatabase(db);
+      const restored = new ExpenseRepository(db, 'alice');
+      await restored.applyRemoteRecords('recurring_schedules', [schedule]);
+      await restored.applyRemoteRecords('expenses', [expense]);
+      const snapshot = await restored.getSnapshot();
+      assert.equal(snapshot.expenses[0].familyMembershipId, 'member');
+      assert.equal(snapshot.recurringSchedules[0].familyMembershipId, 'member');
+      await assert.rejects(restored.applyRemoteRecords('expenses', [{ ...expense, owner_id: 'bob' }]), /owner/);
+      await assert.rejects(restored.getPendingRecords('expenses', 'bob'), /account/);
+    } finally {
+      otherDevice.close();
+    }
   });
 
   it('does not lose pending deletions to a concurrent remote pull', async () => {
@@ -218,28 +266,23 @@ describe('SQLite expense repository', () => {
     ]);
   });
 
-  it('persists personal expenses, custom categories, and group ledgers', async () => {
+  it('persists private expenses and custom categories', async () => {
     await repository.addCategory({ name: 'Coffee', icon: '☕', color: '#7B5B45' });
     let snapshot = await repository.getSnapshot();
     const coffee = snapshot.categories.find((category) => category.name === 'Coffee');
     assert.ok(coffee);
-
-    await repository.addGroup({ name: 'Family', color: '#1D6B4F' });
-    snapshot = await repository.getSnapshot();
-    assert.equal(snapshot.groups.length, 1);
 
     await repository.addExpense({
       amountMinor: 525,
       currency: 'CAD',
       title: 'Latte',
       categoryId: coffee.id,
-      groupId: snapshot.groups[0].id,
       expenseDate: '2026-07-18',
     });
     snapshot = await new ExpenseRepository(adapter as unknown as SQLiteDatabase).getSnapshot();
     assert.equal(snapshot.expenses.length, 1);
     assert.equal(snapshot.expenses[0].amountMinor, 525);
-    assert.equal(snapshot.expenses[0].groupId, snapshot.groups[0].id);
+    assert.equal(snapshot.expenses[0].sharedWithFamily, false);
   });
 
   it('materializes a recurring occurrence once and advances its schedule', async () => {
@@ -270,6 +313,7 @@ describe('SQLite expense repository', () => {
       categoryId: 'category_food',
       expenseDate: '2026-07-18',
     });
+    repository = account('user-1');
     await repository.claimLocalData('user-1');
     const pending = await repository.getPendingRecords('expenses', 'user-1');
     assert.equal(pending.length, 1);

@@ -1,7 +1,8 @@
+import { useFamily } from '../context/FamilyContext';
 import { ChevronRight } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../context/AuthContext';
-import type { Category, Expense, ExpenseGroup } from '../domain/models';
+import type { Category, Expense } from '../domain/models';
 import { formatMoney } from '../domain/money';
 import { colors } from '../theme';
 import { CategoryBadge } from './CategoryBadge';
@@ -10,11 +11,11 @@ import { ui } from './Controls';
 interface ExpenseRowProps {
   expense: Expense;
   category?: Category;
-  group?: ExpenseGroup;
   onPress?: () => void;
 }
 
-export function ExpenseRow({ expense, category, group, onPress }: ExpenseRowProps) {
+export function ExpenseRow({ expense, category, onPress }: ExpenseRowProps) {
+  const { self } = useFamily();
   const { user } = useAuth();
   const title = expense.title || category?.name || 'Expense';
   return (
@@ -27,7 +28,7 @@ export function ExpenseRow({ expense, category, group, onPress }: ExpenseRowProp
           <Text style={styles.amount}>{formatMoney(expense.amountMinor, expense.currency)}</Text>
         </View>
         <Text style={styles.meta}>
-          {expense.expenseDate}{group ? ' · ' + group.name : ''}{expense.recurringScheduleId ? ' · Recurring' : ''}
+          {expense.expenseDate}{self && expense.familyMembershipId !== self.id ? ' · Private' : ''}{expense.recurringScheduleId ? ' · Recurring' : ''}
         </Text>
         {user && expense.syncStatus === 'pending' && <Text style={styles.meta}>Waiting to sync</Text>}
       </View>

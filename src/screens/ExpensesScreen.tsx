@@ -1,3 +1,6 @@
+import { useFamily } from '../context/FamilyContext';
+import { FamilyExpenses } from './FamilyExpenses';
+import { ScopeSwitch, ShareToggle } from '../components/FamilyControls';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Repeat } from 'lucide-react-native';
@@ -12,22 +15,37 @@ import { colors } from '../theme';
 interface ExpensesScreenProps { onAddExpense: () => void }
 
 export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
-  const { categories, deleteExpense, expenses, groups, recurringSchedules, setSchedulePaused } = useExpenses();
+  const { combined } = useFamily();
+  return combined ? <FamilyExpenses onAddExpense={onAddExpense} /> : <PersonalExpenses onAddExpense={onAddExpense} />;
+}
+
+function PersonalExpenses({ onAddExpense }: ExpensesScreenProps) {
+  const { self } = useFamily();
+  const { categories, deleteExpense, expenses, recurringSchedules: schedules, setSchedulePaused,
+    setExpenseShared, setScheduleShared } = useExpenses();
   const refreshControl = usePullToRefresh();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<string | null | undefined>(undefined);
   const categoryMap = useMemo(() => new Map(categories.map(item => [item.id, item])), [categories]);
-  const groupMap = useMemo(() => new Map(groups.map(item => [item.id, item])), [groups]);
-  const ledger = filter && !groupMap.has(filter) ? undefined : filter;
-  const entries = ledger === undefined ? expenses : expenses.filter(item => item.groupId === ledger);
-  const schedules = ledger === undefined ? recurringSchedules : recurringSchedules.filter(item => item.groupId === ledger);
   const selected = selectedId ? expenses.find(item => item.id === selectedId) : null;
 
+  const share = async (id: string, value: boolean, future = false) => {
+    if (!self || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await (future ? setScheduleShared : setExpenseShared)(id, value, self.id);
+    } catch {
+      setError('Could not update sharing. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const remove = async () => {
-    if (!selected || selected.readOnly || busy) return;
+    if (!selected || busy) return;
     setBusy(true);
     try {
       await deleteExpense(selected.id);
@@ -41,20 +59,11 @@ export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
 
   return (
     <>
-      <FlatList data={entries} contentContainerStyle={ui.screen} refreshControl={refreshControl}
+      <FlatList data={expenses} contentContainerStyle={ui.screen} refreshControl={refreshControl}
         ListHeaderComponent={
           <>
             <ScreenHeader title="Expenses" onAdd={onAddExpense} addLabel="Add expense" />
-            {!!groups.length && (
-              <View style={[ui.options, styles.filters]}>
-                {[{ id: undefined, name: 'All' }, { id: null, name: 'Personal' }, ...groups].map(item => (
-                  <Pressable key={String(item.id)} accessibilityRole="radio" accessibilityState={{ checked: item.id === ledger }}
-                    onPress={() => setFilter(item.id)} style={[ui.option, styles.filter, ledger === item.id && ui.selected]}>
-                    <Text style={ui.linkText}>{item.name}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
+            <ScopeSwitch />
             {schedules.length > 0 && (
               <>
                 <Text accessibilityRole="header" style={styles.sectionTitle}>Recurring</Text>
@@ -68,26 +77,25 @@ export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
                         <Text style={styles.name}>{name}</Text>
                         <Text style={ui.subtitle}>
                           {schedule.frequency}{schedule.paused ? ' · Paused' : ' · Next ' + schedule.nextOccurrence}
-                          {schedule.groupId && ' · ' + (groupMap.get(schedule.groupId)?.name || 'Group')}
                         </Text>
                         <Text style={styles.amount}>{formatMoney(schedule.amountMinor, schedule.currency)}</Text>
+                        <ShareToggle future disabled={busy} value={!!self && schedule.familyMembershipId === self.id}
+                          onChange={next => void share(schedule.id, next, true)} />
                       </View>
-                      {!schedule.readOnly && (
-                        <Pressable style={ui.link} accessibilityRole="button" accessibilityLabel={action + ' ' + name}
-                          disabled={busy} onPress={async () => {
-                            setError(null);
-                            setBusy(true);
-                            try {
-                              await setSchedulePaused(schedule.id, !schedule.paused);
-                            } catch {
-                              setError('Could not update this schedule. Please try again.');
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}>
-                          <Text style={ui.linkText}>{action}</Text>
-                        </Pressable>
-                      )}
+                      <Pressable style={ui.link} accessibilityRole="button" accessibilityLabel={action + ' ' + name}
+                        disabled={busy} onPress={async () => {
+                          setError(null);
+                          setBusy(true);
+                          try {
+                            await setSchedulePaused(schedule.id, !schedule.paused);
+                          } catch {
+                            setError('Could not update this schedule. Please try again.');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}>
+                        <Text style={ui.linkText}>{action}</Text>
+                      </Pressable>
                     </View>
                   );
                 })}
@@ -99,7 +107,7 @@ export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
         }
         ListEmptyComponent={<EmptyState emoji="🧾" title="No expenses yet" message="Use the plus button to record an expense." />}
         renderItem={({ item }) => (
-          <ExpenseRow category={categoryMap.get(item.categoryId)} expense={item} group={groupMap.get(item.groupId ?? '')}
+          <ExpenseRow category={categoryMap.get(item.categoryId)} expense={item}
             onPress={() => { setSelectedId(item.id); setError(null); setConfirmDelete(false); }} />
         )}
       />
@@ -108,25 +116,23 @@ export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
           <Text style={ui.title}>{formatMoney(selected.amountMinor, selected.currency)}</Text>
           {!!selected.title && <Text style={ui.label}>{selected.title}</Text>}
           <Text style={ui.subtitle}>{categoryMap.get(selected.categoryId)?.name || 'Other'} · {selected.expenseDate}</Text>
-          <Text style={ui.subtitle}>{selected.groupId ? groupMap.get(selected.groupId)?.name || 'Group' : 'Personal'}</Text>
-          {selected.readOnly ? <Text style={ui.note}>Only the person who added this expense can delete it.</Text> : (
-            <>
-              {confirmDelete && (
-                <Text style={ui.note}>
-                  Remove this expense from the ledger{selected.groupId ? ' for everyone in this group' : ''}?
-                  {selected.recurringScheduleId ? ' This will not stop future entries.' : ''}
-                </Text>
-              )}
-              <ErrorNotice message={error} />
-              <Action tone="danger" disabled={busy} onPress={confirmDelete ? remove : () => setConfirmDelete(true)}
-                label={busy ? 'Deleting…' : confirmDelete ? 'Confirm deletion' : 'Delete expense'} />
-              {confirmDelete && (
-                <Pressable accessibilityRole="button" style={ui.link} disabled={busy}
-                  onPress={() => { setError(null); setConfirmDelete(false); }}>
-                  <Text style={ui.linkText}>Cancel</Text>
-                </Pressable>
-              )}
-            </>
+          {self && Date.parse(selected.createdAt) >= Date.parse(self.joined_at) &&
+            <ShareToggle disabled={busy} value={selected.familyMembershipId === self.id}
+              onChange={next => void share(selected.id, next)} />}
+          {confirmDelete && (
+            <Text style={ui.note}>
+              Delete this expense?
+              {selected.recurringScheduleId ? ' This will not stop future entries.' : ''}
+            </Text>
+          )}
+          <ErrorNotice message={error} />
+          <Action tone="danger" disabled={busy} onPress={confirmDelete ? remove : () => setConfirmDelete(true)}
+            label={confirmDelete ? 'Confirm deletion' : 'Delete expense'} />
+          {confirmDelete && (
+            <Pressable accessibilityRole="button" style={ui.link} disabled={busy}
+              onPress={() => { setError(null); setConfirmDelete(false); }}>
+              <Text style={ui.linkText}>Cancel</Text>
+            </Pressable>
           )}
         </Sheet>
       )}
@@ -135,8 +141,6 @@ export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
 }
 
 const styles = StyleSheet.create({
-  filters: { marginBottom: 20 },
-  filter: { paddingHorizontal: 12, maxWidth: '100%' },
   sectionTitle: { color: colors.ink, fontSize: 18, fontWeight: '700', marginBottom: 12 },
   recurring: { alignItems: 'center', backgroundColor: colors.primarySoft, flexDirection: 'row', gap: 10, marginBottom: 10, padding: 12 },
   name: { color: colors.ink, fontSize: 15, fontWeight: '700' },

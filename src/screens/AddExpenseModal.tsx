@@ -1,3 +1,5 @@
+import { useFamily } from '../context/FamilyContext';
+import { ShareToggle } from '../components/FamilyControls';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Action, ErrorNotice, type ModalProps, Sheet, ui } from '../components/Controls';
@@ -16,13 +18,15 @@ export function AddExpenseModal({ visible, onClose }: ModalProps) {
 }
 
 function ExpenseForm({ onClose }: { onClose: () => void }) {
-  const { addExpense, addRecurringSchedule, categories, groups } = useExpenses();
-  const available = categories.filter((item) => !item.readOnly && !item.archived);
+  const { addExpense, addRecurringSchedule, categories } = useExpenses();
+  const available = categories.filter((item) => !item.archived);
   const [amount, setAmount] = useState('');
   const [title, setTitle] = useState('');
   const [pickedCategory, setCategoryId] = useState<string | null>(available[0]?.id ?? null);
   const categoryId = pickedCategory ?? available[0]?.id ?? '';
-  const [groupId, setGroupId] = useState<string | null>(null);
+  const { self, family } = useFamily();
+  const [sharingId, setSharingId] = useState(self && !self.paused && family?.share_by_default ? self.id : null);
+  const sharedWithFamily = !!self && !self.paused && sharingId === self.id;
   const [recurrence, setRecurrence] = useState<'once' | RecurrenceFrequency>('once');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -38,14 +42,10 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
       setError('Choose an available category.');
       return;
     }
-    if (groupId && !groups.some((item) => item.id === groupId)) {
-      setError('This group is unavailable. Choose another ledger.');
-      return;
-    }
-
     setSaving(true);
     setError(null);
-    const input = { amountMinor, currency: 'CAD', title: title.trim(), categoryId, groupId, expenseDate: toDateKey(new Date()) };
+    const input = { amountMinor, currency: 'CAD', title: title.trim(), categoryId, sharedWithFamily,
+      familyMembershipId: sharedWithFamily ? sharingId : null, expenseDate: toDateKey(new Date()) };
     try {
       if (recurrence === 'once') await addExpense(input);
       else await addRecurringSchedule({ ...input, frequency: recurrence });
@@ -83,22 +83,6 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
         ))}
       </View>
 
-      {!!groups.length && (
-        <>
-          <Text style={ui.label}>Ledger</Text>
-          <View style={ui.options}>
-            {[{ id: null, name: 'Personal' }, ...groups].map((group) => (
-              <Pressable key={group.id ?? 'personal'} onPress={() => setGroupId(group.id)}
-                accessibilityRole="radio" accessibilityState={{ checked: group.id === groupId }}
-                style={[ui.option, styles.pill, group.id === groupId && ui.selected]}>
-                <Text style={styles.choice}>{group.name}</Text>
-              </Pressable>
-            ))}
-          </View>
-          {groupId && <Text style={ui.subtitle}>This expense will be visible to group members.</Text>}
-        </>
-      )}
-
       <Text style={ui.label}>Repeats</Text>
       <View style={ui.options}>
         {recurrenceOptions.map(([value, label]) => (
@@ -112,6 +96,8 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
       {recurrence !== 'once' && (
         <Text style={ui.note}>Starts today. Due expenses are added when the app refreshes. Pause future entries in Expenses.</Text>
       )}
+      {self && !self.paused && <ShareToggle disabled={saving} value={sharedWithFamily}
+        onChange={share => setSharingId(share ? self.id : null)} />}
       <ErrorNotice message={error} />
       <Action disabled={saving} onPress={save}
         label={saving ? 'Saving…' : recurrence === 'once' ? 'Add expense' : 'Start recurring expense'} />

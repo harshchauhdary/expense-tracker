@@ -1,9 +1,9 @@
 const id = location.hash.slice(1).toUpperCase();
-if (/^[0-9A-F]{20}$/.test(id)) {
+if (/^[0-9A-F]{24}$/.test(id)) {
   const code = id.match(/.{4}/g).join('-');
-  document.getElementById('help').textContent = 'Open the app to join, or paste this code in Groups → Join group.';
+  document.getElementById('help').textContent = 'Open Tallo to request access, or paste this code in Settings → Family.';
   document.getElementById('code').textContent = code;
-  document.getElementById('open').href = 'tallo://invite/' + id;
+  document.getElementById('open').href = 'tallo-family://invite/' + id;
   const copy = document.getElementById('copy');
   copy.onclick = async () => {
     try {

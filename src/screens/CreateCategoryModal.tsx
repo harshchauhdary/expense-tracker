@@ -28,7 +28,7 @@ export function CategoryForm({ onClose, category }: { onClose: () => void; categ
   const save = async () => {
     if (saving) return;
     if (!name.trim()) return setError('Give this category a name.');
-    if (categories.some(item => !item.readOnly && !item.archived && item.id !== category?.id
+    if (categories.some(item => !item.archived && item.id !== category?.id
       && item.name.toLowerCase() === name.trim().toLowerCase())) {
       return setError('You already have a category with this name.');
     }
@@ -83,8 +83,8 @@ function RemoveCategory({ category, onCancel, onClose }: {
   const [replacement, setReplacement] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const count = recurringSchedules.filter(item => !item.readOnly && item.categoryId === category.id).length;
-  const choices = categories.filter(item => !item.archived && !item.readOnly && item.id !== category.id);
+  const count = recurringSchedules.filter(item => item.categoryId === category.id).length;
+  const choices = categories.filter(item => !item.archived && item.id !== category.id);
   const needsChoice = count > 0 && !choices.some(item => item.id === replacement);
 
   const remove = async () => {

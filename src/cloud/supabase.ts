@@ -1,5 +1,4 @@
 import 'react-native-url-polyfill/auto';
-import 'expo-sqlite/localStorage/install';
 import * as SecureStore from 'expo-secure-store';
 
 import { createClient, processLock, type SupabaseClient } from '@supabase/supabase-js';
@@ -31,27 +30,10 @@ export async function verifyPassword(userId: string, email: string, password: st
   return data.user.id === userId;
 }
 
-// Older native builds persisted the session in SQLite. Migrate only the
-// requested Supabase key, and never fall back to writing plaintext tokens.
 const nativeStorage = {
-  async getItem(key: string) {
-    const saved = await SecureStore.getItemAsync(key);
-    if (saved !== null) return saved;
-    const legacy = globalThis.localStorage.getItem(key);
-    if (legacy !== null) {
-      await SecureStore.setItemAsync(key, legacy);
-      globalThis.localStorage.removeItem(key);
-    }
-    return legacy;
-  },
-  async setItem(key: string, value: string) {
-    await SecureStore.setItemAsync(key, value);
-    globalThis.localStorage.removeItem(key);
-  },
-  async removeItem(key: string) {
-    globalThis.localStorage.removeItem(key);
-    await SecureStore.deleteItemAsync(key);
-  },
+  getItem: (key: string) => SecureStore.getItemAsync(key),
+  setItem: (key: string, value: string) => SecureStore.setItemAsync(key, value),
+  removeItem: (key: string) => SecureStore.deleteItemAsync(key),
 };
 
 export const supabase: SupabaseClient | null = isCloudConfigured

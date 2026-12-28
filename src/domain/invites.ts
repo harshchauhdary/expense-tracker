@@ -1,6 +1,6 @@
 export const INVITE_ORIGIN = 'https://join-tallo.netlify.app';
 const WEB_PREFIX = INVITE_ORIGIN + '/invite/#';
-const CODE = /^[0-9a-f]{20}$/i;
+const CODE = /^[0-9a-f]{24}$/i;
 
 export function inviteUrl(token: string): string {
   if (!CODE.test(token)) throw new Error('Invalid invitation.');
@@ -13,7 +13,7 @@ export function formatInviteCode(token: string): string {
 }
 
 export function invitationTokenFromUrl(url: string): string | null {
-  for (const prefix of [WEB_PREFIX, 'tallo://invite/', 'expense://invite/']) {
+  for (const prefix of [WEB_PREFIX, 'tallo-family://invite/']) {
     if (!url.startsWith(prefix)) continue;
     const token = url.slice(prefix.length);
     if (CODE.test(token)) return token.toUpperCase();
