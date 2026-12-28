@@ -13,14 +13,31 @@ import { MainApp } from './src/MainApp';
 import { colors } from './src/theme';
 
 export default function App() {
-  // The invitation must survive the transition from guest to signed-in data.
+  return (
+    <SafeAreaProvider>
+      <StartupBoundary>
+        <Suspense fallback={<LoadingScreen />}>
+          <SQLiteProvider databaseName="expense.db" onInit={migrateDatabase} useSuspense>
+            <AuthProvider>
+              <InviteRouter />
+            </AuthProvider>
+          </SQLiteProvider>
+        </Suspense>
+      </StartupBoundary>
+    </SafeAreaProvider>
+  );
+}
+
+// SQLiteProvider memoizes its children. Keep invite changes below it, but
+// above the account-keyed expense tree so a pending invite survives sign-in.
+function InviteRouter() {
   const [invite, setInvite] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     const receive = (url: string | null) => {
       if (!url || !active) return;
       const web = Platform.OS === 'web';
-      const token = invitationTokenFromUrl(url, web ? window.location.origin : undefined);
+      const token = invitationTokenFromUrl(url);
       if (!token) return;
       if (web) window.history.replaceState(null, '', '/');
       setInvite(token);
@@ -30,22 +47,12 @@ export default function App() {
     return () => { active = false; subscription.remove(); };
   }, []);
   return (
-    <SafeAreaProvider>
-    <StartupBoundary>
-    <Suspense fallback={<LoadingScreen />}>
-      <SQLiteProvider databaseName="expense.db" onInit={migrateDatabase} useSuspense>
-        <AuthProvider>
-          <ExpenseProvider>
-            <SyncProvider>
-              <MainApp invite={invite} clearInvite={() => setInvite(null)} />
-              <StatusBar style="dark" />
-            </SyncProvider>
-          </ExpenseProvider>
-        </AuthProvider>
-      </SQLiteProvider>
-    </Suspense>
-    </StartupBoundary>
-    </SafeAreaProvider>
+    <ExpenseProvider>
+      <SyncProvider>
+        <MainApp invite={invite} setInvite={setInvite} />
+        <StatusBar style="dark" />
+      </SyncProvider>
+    </ExpenseProvider>
   );
 }
 
@@ -55,7 +62,7 @@ class StartupBoundary extends Component<PropsWithChildren> {
   render() {
     if (!this.state.failed) return this.props.children;
     return <View style={styles.container}>
-      <Text style={styles.title}>Unable to open Expense</Text>
+      <Text style={styles.title}>Unable to open Tallo</Text>
       <Text>Check your available storage and try again.</Text>
       <Action label="Try again" onPress={() => this.setState({ failed: false })} />
     </View>;
@@ -66,7 +73,7 @@ function LoadingScreen() {
   return (
     <View style={styles.container}>
       <View style={styles.mark}><Text style={styles.markText}>$</Text></View>
-      <Text style={styles.title}>Expense</Text>
+      <Text style={styles.title}>Tallo</Text>
       <ActivityIndicator color={colors.primary} style={styles.spinner} />
     </View>
   );

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { House, ReceiptText, Settings, Users, type LucideIcon } from 'lucide-react-native';
 import { Action, ErrorNotice, Sheet, ui } from './components/Controls';
@@ -11,13 +11,14 @@ import { acceptGroupInvite } from './cloud/groupInvites';
 import { useAuth } from './context/AuthContext';
 import { useSync } from './context/SyncContext';
 import type { ExpenseGroup } from './domain/models';
-import { CreateCategoryModal } from './screens/CreateCategoryModal';
+import { CategoriesModal } from './screens/CategoriesModal';
+import { formatInviteCode, parseInvite } from './domain/invites';
 import { CreateGroupModal } from './screens/CreateGroupModal';
 import { ExpensesScreen } from './screens/ExpensesScreen';
 import { GroupsScreen } from './screens/GroupsScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { InsightsModal } from './screens/InsightsModal';
-import { SettingsScreen } from './screens/SettingsScreen';
+import { GuestImportPrompt, SettingsScreen } from './screens/SettingsScreen';
 import { colors } from './theme';
 
 type Tab = 'home' | 'expenses' | 'groups' | 'settings';
@@ -29,7 +30,7 @@ const TABS: Array<{ id: Tab; label: string; icon: LucideIcon }> = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-export function MainApp({ invite, clearInvite }: { invite: string | null; clearInvite: () => void }) {
+export function MainApp({ invite, setInvite }: { invite: string | null; setInvite: (value: string | null) => void }) {
   const { error, refresh } = useExpenses();
   const { user } = useAuth();
   const { syncNow } = useSync();
@@ -41,6 +42,8 @@ export function MainApp({ invite, clearInvite }: { invite: string | null; clearI
   const [authModal, setAuthModal] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<ExpenseGroup | null>(null);
   const [joining, setJoining] = useState(false);
+  const [code, setCode] = useState('');
+  const [enterCode, setEnterCode] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -49,19 +52,29 @@ export function MainApp({ invite, clearInvite }: { invite: string | null; clearI
     setJoining(true);
     setJoinError(null);
     try {
-      await acceptGroupInvite(invite);
-      clearInvite();
+      const result = await acceptGroupInvite(invite);
+      if (result.status === 'rate_limited') return setJoinError('Too many attempts. Try again in a minute.');
+      if (result.status === 'denied') return setJoinError('The owner declined your request.');
+      if (!['joined', 'already_member', 'pending'].includes(result.status)) {
+        return setJoinError('Invalid or expired invitation. Ask for a new link.');
+      }
+      setInvite(null);
       setTab('groups');
+      if (result.status === 'pending') {
+        setMessage('Waiting for owner approval · Your reference: ' + result.requester_ref);
+        return;
+      }
       const synced = await syncNow();
-      setMessage(synced ? 'Group joined' : 'Joined. Retry sync in Settings to load the group.');
+      setMessage(!synced ? 'Joined. Pull down to refresh.' : result.status === 'already_member' ? 'Already a member' : 'Group joined');
     } catch {
-      setJoinError('Check your connection and confirm that the invitation is current and matches your verified email.');
+      setJoinError('Could not reach Tallo. Please try again.');
     } finally {
       setJoining(false);
     }
   };
 
-  const showInvite = invite && !authModal && !expenseModal && !categoryModal && !insightsModal && !groupModal && !selectedGroup;
+  const free = !authModal && !expenseModal && !categoryModal && !insightsModal && !groupModal && !selectedGroup;
+  const closeInvite = () => { setInvite(null); setJoinError(null); setEnterCode(false); setCode(''); };
   return (
     <SafeAreaView style={styles.app}>
       {error && <Pressable accessibilityRole="button" onPress={() => void refresh()}>
@@ -73,8 +86,8 @@ export function MainApp({ invite, clearInvite }: { invite: string | null; clearI
       <View style={styles.screen}>
         {tab === 'home' && <HomeScreen onAddExpense={() => setExpenseModal(true)} onOpenInsights={() => setInsightsModal(true)} />}
         {tab === 'expenses' && <ExpensesScreen onAddExpense={() => setExpenseModal(true)} />}
-        {tab === 'groups' && <GroupsScreen onCreateGroup={() => setGroupModal(true)} onOpenGroup={setSelectedGroup} />}
-        {tab === 'settings' && <SettingsScreen onAddCategory={() => setCategoryModal(true)} onOpenAuth={() => setAuthModal(true)} />}
+        {tab === 'groups' && <GroupsScreen onJoin={() => setEnterCode(true)} onCreateGroup={() => setGroupModal(true)} onOpenGroup={setSelectedGroup} />}
+        {tab === 'settings' && <SettingsScreen onManageCategories={() => setCategoryModal(true)} onOpenAuth={() => setAuthModal(true)} />}
       </View>
 
       <View style={styles.navigation}>
@@ -89,16 +102,32 @@ export function MainApp({ invite, clearInvite }: { invite: string | null; clearI
         })}
       </View>
 
-      {showInvite && <Sheet title="Group invitation" busy={joining} onClose={() => { clearInvite(); setJoinError(null); }}>
-        <Text style={ui.heading}>{user ? 'Join this shared ledger?' : 'Sign in to review this invitation'}</Text>
-        <Text style={ui.subtitle}>{user ? 'Joining as ' + user.email + '. Members can see expenses you add to this group. Personal entries stay private.' : 'Use the email address that received the invitation.'}</Text>
+      {free && !invite && !enterCode && <GuestImportPrompt />}
+      {free && enterCode && !invite && <Sheet title="Join group" onClose={closeInvite}>
+        <Text style={ui.label}>Invite code or link</Text>
+        <TextInput accessibilityLabel="Invite code or link" autoFocus autoCorrect={false} autoCapitalize="none"
+          value={code} onChangeText={value => { setCode(value); setJoinError(null); }}
+          maxLength={240} style={ui.input} placeholder="Paste a code or link" placeholderTextColor={colors.inkMuted} />
+        <ErrorNotice message={joinError} />
+        <Action label="Continue" disabled={!code.trim()} onPress={() => {
+          const token = parseInvite(code);
+          if (!token) return setJoinError('Enter a 20-character code or a Tallo invite link.');
+          setInvite(token);
+          setCode('');
+          setEnterCode(false);
+          setJoinError(null);
+        }} />
+      </Sheet>}
+      {free && invite && <Sheet title="Group invitation" busy={joining} onClose={closeInvite}>
+        <Text selectable style={ui.heading}>{formatInviteCode(invite)}</Text>
+        <Text style={ui.subtitle}>{user ? 'Joining as ' + user.email + '. The owner may need to approve your request.' : 'Sign in or create an account to join.'}</Text>
         <ErrorNotice message={joinError} />
         <Action label={user ? joining ? 'Joining…' : 'Join group' : 'Sign in'} disabled={joining}
           onPress={() => user ? void join() : setAuthModal(true)} />
       </Sheet>}
       <AddExpenseModal onClose={() => setExpenseModal(false)} visible={expenseModal} />
       <InsightsModal onClose={() => setInsightsModal(false)} visible={insightsModal} />
-      <CreateCategoryModal onClose={() => setCategoryModal(false)} visible={categoryModal} />
+      <CategoriesModal onClose={() => setCategoryModal(false)} visible={categoryModal} />
       <CreateGroupModal onClose={() => setGroupModal(false)} visible={groupModal} />
       <AuthModal onClose={() => setAuthModal(false)} visible={authModal} />
       <GroupDetailsModal group={selectedGroup} onClose={() => setSelectedGroup(null)} onOpenAuth={() => { setSelectedGroup(null); setAuthModal(true); }} />

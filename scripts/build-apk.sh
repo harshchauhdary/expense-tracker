@@ -39,7 +39,7 @@ for variant in arm64-v8a universal; do
   fi
 done
 for variant in arm64-v8a universal; do
-  target="dist/Expense-$version-$variant.apk"
+  target="dist/Tallo-$version-$variant.apk"
   cp "$out/app-$variant-release.apk" "$target"
   openssl dgst -sha256 "$target"
 done

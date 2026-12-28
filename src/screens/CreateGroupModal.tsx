@@ -34,7 +34,6 @@ function GroupForm({ onClose }: { onClose: () => void }) {
 
   return (
     <Sheet title="Create a group" onClose={onClose} busy={saving}>
-      <Text style={ui.subtitle}>Keep a ledger for family, roommates or a trip. You can invite others after connecting cloud sync.</Text>
       <Text style={ui.label}>Group name</Text>
       <TextInput autoFocus accessibilityLabel="Group name" maxLength={60} onChangeText={setName}
         placeholder="e.g. Summer trip" placeholderTextColor={colors.inkMuted} style={ui.input} value={name} />

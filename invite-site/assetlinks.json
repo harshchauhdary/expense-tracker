@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.hasti.expense",
+      "sha256_cert_fingerprints": [
+        "66:7B:14:C4:70:EF:3D:FD:37:A1:09:4B:46:E5:B4:AF:86:7C:8D:18:98:EC:4A:BE:BA:28:AB:D0:7C:7B:59:AE"
+      ]
+    }
+  }
+]

@@ -26,7 +26,7 @@ export function InsightsModal({ visible, onClose }: ModalProps) {
       <View style={styles.totalCard}>
         <Text style={styles.totalLabel}>{now.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' })}</Text>
         <Text numberOfLines={1} adjustsFontSizeToFit style={styles.totalAmount}>{formatMoney(total)}</Text>
-        <Text style={styles.totalLabel}>{monthExpenses.length} transaction{monthExpenses.length === 1 ? '' : 's'} · CAD only</Text>
+        <Text style={styles.totalLabel}>{monthExpenses.length} expense{monthExpenses.length === 1 ? '' : 's'}</Text>
       </View>
       <View style={styles.metricsRow}>
         {[{ label: 'Daily average', amount: dailyAverage }, { label: 'Largest expense', amount: largest }].map(({ label, amount }) => (
@@ -37,7 +37,7 @@ export function InsightsModal({ visible, onClose }: ModalProps) {
         ))}
       </View>
       <Text accessibilityRole="header" style={ui.heading}>By category</Text>
-      {breakdown.length === 0 && <Text style={ui.subtitle}>Your breakdown will appear after you add an expense this month.</Text>}
+      {breakdown.length === 0 && <Text style={ui.subtitle}>No expenses this month</Text>}
       {breakdown.map(([id, amount]) => {
         const category = known.get(id);
         const percent = 100 * amount / total;

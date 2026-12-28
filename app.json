@@ -1,18 +1,24 @@
 {
   "expo": {
-    "name": "Expense",
+    "name": "Tallo",
     "slug": "expense",
-    "version": "1.0.1",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "scheme": "expense",
+    "scheme": ["tallo", "expense"],
     "ios": {
       "supportsTablet": true
     },
     "android": {
       "package": "com.hasti.expense",
-      "versionCode": 2,
+      "versionCode": 3,
+      "intentFilters": [{
+        "action": "VIEW",
+        "autoVerify": true,
+        "data": [{ "scheme": "https", "host": "join-tallo.netlify.app", "pathPrefix": "/invite/" }],
+        "category": ["BROWSABLE", "DEFAULT"]
+      }],
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",

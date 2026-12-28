@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Action, ui } from '../components/Controls';
 import { useExpenses } from '../context/ExpenseContext';
-import { startOfWeek } from '../domain/date';
+import { usePullToRefresh } from '../context/SyncContext';
 import { formatMoney, spendingSummary } from '../domain/money';
 import { colors, radii } from '../theme';
 
@@ -31,30 +31,28 @@ export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
   const summary = spendingSummary(expenses.filter(item => item.currency === 'CAD'), now);
   const month = now.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' });
   const day = now.toLocaleDateString('en-CA', { weekday: 'long', month: 'short', day: 'numeric' });
-  const monday = startOfWeek(now).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' });
+  const refreshControl = usePullToRefresh();
 
   return (
-    <ScrollView contentContainerStyle={ui.screen}>
+    <ScrollView contentContainerStyle={ui.screen} refreshControl={refreshControl}>
       <Text style={styles.date}>{day}</Text>
-      <Text accessibilityRole="header" style={[ui.title, styles.title]}>Your spending</Text>
+      <Text accessibilityRole="header" style={[ui.title, styles.title]}>{groups.length ? 'All spending' : 'Your spending'}</Text>
       <View style={styles.monthCard}>
         <Landscape />
         <Text style={styles.monthLabel}>{month}</Text>
         <Text adjustsFontSizeToFit numberOfLines={1} style={styles.monthAmount}>
           {loading ? '—' : formatMoney(summary.month)}
         </Text>
-        <Text style={styles.context}>CAD · {groups.length ? 'All ledgers' : 'Month to date'}</Text>
       </View>
       <View style={styles.metrics}>
         {[
-          { label: 'This week', value: summary.week, hint: 'Since ' + monday, Icon: CalendarDays },
-          { label: 'Today', value: summary.day, hint: now.toLocaleDateString('en-CA', { weekday: 'long' }), Icon: Sun },
-        ].map(({ label, value, hint, Icon }) => (
+          { label: 'This week', value: summary.week, Icon: CalendarDays },
+          { label: 'Today', value: summary.day, Icon: Sun },
+        ].map(({ label, value, Icon }) => (
           <View key={label} style={[ui.panel, ui.grow, styles.metric]}>
             <Icon size={21} color={colors.primary} />
             <Text style={styles.label}>{label}</Text>
             <Text adjustsFontSizeToFit numberOfLines={1} style={styles.amount}>{loading ? '—' : formatMoney(value)}</Text>
-            <Text style={styles.hint}>{hint}</Text>
           </View>
         ))}
       </View>
@@ -66,7 +64,6 @@ export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
         <View style={styles.chart}><ChartNoAxesColumn color={colors.primary} size={23} /></View>
         <View style={ui.grow}>
           <Text style={styles.insightTitle}>Monthly insights</Text>
-          <Text style={styles.hint}>Averages and category breakdown</Text>
         </View>
         <ChevronRight color={colors.primary} size={20} />
       </Pressable>
@@ -77,16 +74,14 @@ export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
 const styles = StyleSheet.create({
   date: { color: colors.primary, fontSize: 14, fontWeight: '600', marginBottom: 5 },
   title: { marginBottom: 22 },
-  monthCard: { backgroundColor: colors.primaryDark, borderRadius: radii.large, overflow: 'hidden', padding: 24, minHeight: 188, justifyContent: 'center' },
+  monthCard: { backgroundColor: colors.primaryDark, borderRadius: radii.large, overflow: 'hidden', padding: 24, minHeight: 156, justifyContent: 'center' },
   art: { position: 'absolute', right: 0, bottom: 0 },
   monthLabel: { color: '#D4EBDE', fontSize: 16, fontWeight: '600', maxWidth: '76%' },
   monthAmount: { color: colors.surface, fontSize: 44, fontWeight: '800', letterSpacing: -1.5, marginTop: 21, maxWidth: '78%' },
-  context: { color: '#D4EBDE', fontSize: 14, marginTop: 6, maxWidth: '75%' },
   metrics: { flexDirection: 'row', gap: 12, marginTop: 14 },
   metric: { paddingHorizontal: 14 },
   label: { color: colors.inkMuted, fontSize: 14, fontWeight: '600', marginTop: 16 },
   amount: { color: colors.ink, fontSize: 25, fontWeight: '800', letterSpacing: -0.7, marginTop: 4 },
-  hint: { color: colors.inkMuted, fontSize: 13, marginTop: 4 },
   insights: { alignItems: 'center', flexDirection: 'row', gap: 12, marginTop: 16, paddingVertical: 12 },
   chart: { backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center', borderRadius: 14, width: 44, height: 44 },
   insightTitle: { color: colors.ink, fontSize: 16, fontWeight: '700' },

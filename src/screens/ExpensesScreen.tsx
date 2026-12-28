@@ -5,6 +5,7 @@ import { Action, ErrorNotice, ScreenHeader, Sheet, ui } from '../components/Cont
 import { EmptyState } from '../components/EmptyState';
 import { ExpenseRow } from '../components/ExpenseRow';
 import { useExpenses } from '../context/ExpenseContext';
+import { usePullToRefresh } from '../context/SyncContext';
 import { formatMoney } from '../domain/money';
 import { colors } from '../theme';
 
@@ -12,6 +13,7 @@ interface ExpensesScreenProps { onAddExpense: () => void }
 
 export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
   const { categories, deleteExpense, expenses, groups, recurringSchedules, setSchedulePaused } = useExpenses();
+  const refreshControl = usePullToRefresh();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -39,7 +41,7 @@ export function ExpensesScreen({ onAddExpense }: ExpensesScreenProps) {
 
   return (
     <>
-      <FlatList data={entries} contentContainerStyle={ui.screen}
+      <FlatList data={entries} contentContainerStyle={ui.screen} refreshControl={refreshControl}
         ListHeaderComponent={
           <>
             <ScreenHeader title="Expenses" onAdd={onAddExpense} addLabel="Add expense" />

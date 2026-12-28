@@ -159,8 +159,9 @@ export class ExpenseRepository {
     )`;
     const [categoryRows, expenseRows, groupRows, recurringRows] = await Promise.all([
       this.db.getAllAsync<CategoryRow>(
-        `SELECT * FROM categories WHERE archived = 0 AND (
-          is_default = 1 OR owner_id IS ? OR ${sharedCategory('expenses')} OR ${sharedCategory('recurring_schedules')}
+        // Archived labels still describe past expenses, including shared ones.
+        `SELECT * FROM categories WHERE is_default = 1 OR owner_id IS ? OR (
+          sync_status = 'synced' AND (${sharedCategory('expenses')} OR ${sharedCategory('recurring_schedules')})
         ) ORDER BY is_default DESC, name`,
         userId, userId, userId,
       ),
@@ -189,20 +190,24 @@ export class ExpenseRepository {
     };
   }
 
-  private async validateExpense(input: AddExpenseInput): Promise<void> {
+  private async requireAvailableCategory(db: SQLiteDatabase, id: string): Promise<void> {
+    const category = await db.getFirstAsync(
+      'SELECT id FROM categories WHERE id = ? AND archived = 0 AND (owner_id IS ? OR is_default = 1)',
+      id, this.owner,
+    );
+    if (!category) throw new Error('Choose an available category.');
+  }
+
+  private async validateExpense(db: SQLiteDatabase, input: AddExpenseInput): Promise<void> {
     fromDateKey(input.expenseDate);
     if (!/^[A-Z]{3}$/.test(input.currency)) throw new Error('Choose a valid currency.');
     if ((input.title?.trim().length ?? 0) > 80) throw new Error('Use a title of up to 80 characters.');
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || input.amountMinor > 2_147_483_647) {
       throw new Error('Enter an amount between $0.01 and $21,474,836.47.');
     }
-    const category = await this.db.getFirstAsync(
-      'SELECT id FROM categories WHERE id = ? AND archived = 0 AND (owner_id IS ? OR is_default = 1)',
-      input.categoryId, this.owner,
-    );
-    if (!category) throw new Error('Choose an available category.');
+    await this.requireAvailableCategory(db, input.categoryId);
     if (input.groupId != null) {
-      const group = await this.db.getFirstAsync(
+      const group = await db.getFirstAsync(
         `SELECT id FROM expense_groups WHERE id = ? AND deleted_at IS NULL AND
           (owner_id IS ? OR id IN (SELECT group_id FROM group_memberships WHERE user_id = ?))`,
         input.groupId, this.owner, this.owner,
@@ -213,71 +218,122 @@ export class ExpenseRepository {
 
   async addExpense(input: AddExpenseInput): Promise<void> {
     const now = new Date().toISOString();
-    await this.validateExpense(input);
-    await serializeWrite(this.db, () => this.db.runAsync(
-      `INSERT INTO expenses
-        (id, amount_minor, currency, title, category_id, group_id, expense_date,
-         recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at, owner_id, sync_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending')`,
-      createId('expense'),
-      input.amountMinor,
-      input.currency,
-      input.title?.trim() || null,
-      input.categoryId,
-      input.groupId ?? null,
-      input.expenseDate,
-      now,
-      now,
-      this.owner,
-    ));
+    await withWriteTransaction(this.db, async transaction => {
+      await this.validateExpense(transaction, input);
+      await transaction.runAsync(
+        `INSERT INTO expenses
+          (id, amount_minor, currency, title, category_id, group_id, expense_date,
+           recurring_schedule_id, recurrence_occurrence_date, created_at, updated_at, owner_id, sync_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending')`,
+        createId('expense'),
+        input.amountMinor,
+        input.currency,
+        input.title?.trim() || null,
+        input.categoryId,
+        input.groupId ?? null,
+        input.expenseDate,
+        now,
+        now,
+        this.owner,
+      );
+    });
   }
 
   async addRecurringSchedule(input: AddRecurringScheduleInput): Promise<void> {
     const now = new Date().toISOString();
     const id = createId('recurring');
-    await this.validateExpense(input);
     if (input.endDate) {
       fromDateKey(input.endDate);
       if (input.endDate < input.expenseDate) throw new Error('End date must not precede start date.');
     }
-    await serializeWrite(this.db, () => this.db.runAsync(
-      `INSERT INTO recurring_schedules
-        (id, amount_minor, currency, title, category_id, group_id, frequency, interval_count,
-         start_date, next_occurrence, end_date, paused, created_at, updated_at, owner_id, sync_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending')`,
-      id,
-      input.amountMinor,
-      input.currency,
-      input.title?.trim() || null,
-      input.categoryId,
-      input.groupId ?? null,
-      input.frequency,
-      input.intervalCount ?? 1,
-      input.expenseDate,
-      input.expenseDate,
-      input.endDate ?? null,
-      now,
-      now,
-      this.owner,
-    ));
+    await withWriteTransaction(this.db, async transaction => {
+      await this.validateExpense(transaction, input);
+      await transaction.runAsync(
+        `INSERT INTO recurring_schedules
+          (id, amount_minor, currency, title, category_id, group_id, frequency, interval_count,
+           start_date, next_occurrence, end_date, paused, created_at, updated_at, owner_id, sync_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending')`,
+        id,
+        input.amountMinor,
+        input.currency,
+        input.title?.trim() || null,
+        input.categoryId,
+        input.groupId ?? null,
+        input.frequency,
+        input.intervalCount ?? 1,
+        input.expenseDate,
+        input.expenseDate,
+        input.endDate ?? null,
+        now,
+        now,
+        this.owner,
+      );
+    });
     if (input.expenseDate <= toDateKey(new Date())) await this.materializeDueRecurring(input.expenseDate);
   }
 
   async addCategory(input: AddCategoryInput): Promise<void> {
-    const now = new Date().toISOString();
-    if (!input.name.trim() || input.name.trim().length > 40) throw new Error('Use a category name of 1–40 characters.');
-    await serializeWrite(this.db, () => this.db.runAsync(
-      `INSERT INTO categories
-        (id, name, icon, color, is_default, archived, created_at, updated_at, owner_id, sync_status)
-       VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, 'pending')`,
-      createId('category'),
-      input.name.trim(),
-      input.icon,
-      input.color,
-      now,
-      now,
-      this.owner,
-    ));
+    await this.saveCategory(input);
+  }
+
+  async updateCategory(id: string, input: AddCategoryInput): Promise<void> {
+    await this.saveCategory(input, id);
+  }
+
+  private async saveCategory(input: AddCategoryInput, id?: string): Promise<void> {
+    const name = input.name.trim();
+    if (!name || name.length > 40) throw new Error('Use a category name of 1–40 characters.');
+    await withWriteTransaction(this.db, async transaction => {
+      const existing = await transaction.getAllAsync<{ name: string }>(
+        `SELECT name FROM categories WHERE archived = 0 AND (owner_id IS ? OR is_default = 1) AND id IS NOT ?`,
+        this.owner, id ?? null,
+      );
+      if (existing.some(item => item.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('You already have a category with this name.');
+      }
+      const now = new Date().toISOString();
+      if (id === undefined) {
+        await transaction.runAsync(
+          `INSERT INTO categories
+            (id, name, icon, color, is_default, archived, created_at, updated_at, owner_id, sync_status)
+           VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, 'pending')`,
+          createId('category'), name, input.icon, input.color, now, now, this.owner,
+        );
+      } else {
+        const result = await transaction.runAsync(
+          `UPDATE categories SET name = ?, icon = ?, color = ?, updated_at = ?, sync_status = 'pending'
+           WHERE id = ? AND owner_id IS ? AND is_default = 0 AND archived = 0`,
+          name, input.icon, input.color, now, id, this.owner,
+        );
+        if (!result.changes) throw new Error('Choose one of your custom categories.');
+      }
+    });
+  }
+
+  async archiveCategory(id: string, replacementId?: string): Promise<void> {
+    await withWriteTransaction(this.db, async transaction => {
+      const now = new Date().toISOString();
+      const result = await transaction.runAsync(
+        `UPDATE categories SET archived = 1, updated_at = ?, sync_status = 'pending'
+         WHERE id = ? AND owner_id IS ? AND is_default = 0 AND archived = 0`,
+        now, id, this.owner,
+      );
+      if (!result.changes) throw new Error('Choose one of your custom categories.');
+
+      // Paused schedules may resume later. Only change the template, never
+      // occurrences that have already been recorded.
+      const affected = 'category_id = ? AND owner_id IS ? AND deleted_at IS NULL';
+      const schedule = await transaction.getFirstAsync(
+        `SELECT id FROM recurring_schedules WHERE ${affected} LIMIT 1`, id, this.owner,
+      );
+      if (!schedule) return;
+      if (!replacementId) throw new Error('Choose a replacement for recurring expenses.');
+      await this.requireAvailableCategory(transaction, replacementId);
+      await transaction.runAsync(
+        `UPDATE recurring_schedules SET category_id = ?, updated_at = ?, sync_status = 'pending' WHERE ${affected}`,
+        replacementId, now, id, this.owner,
+      );
+    });
   }
 
   async addGroup(input: AddGroupInput): Promise<void> {
@@ -481,8 +537,12 @@ export class ExpenseRepository {
         const version = table === 'expenses'
           ? { sql: 'AND deleted_at IS ?', args: [record.deleted_at] }
           : table === 'recurring_schedules'
-            ? { sql: 'AND paused = ? AND next_occurrence = ?', args: [record.paused ? 1 : 0, record.next_occurrence] }
-            : { sql: '', args: [] };
+            ? { sql: 'AND paused = ? AND next_occurrence = ? AND category_id = ?',
+                args: [record.paused ? 1 : 0, record.next_occurrence, record.category_id] }
+            : table === 'categories'
+              ? { sql: 'AND name = ? AND icon = ? AND color = ? AND archived = ?',
+                  args: [record.name, record.icon, record.color, record.archived ? 1 : 0] }
+              : { sql: '', args: [] };
         await transaction.runAsync(
           `UPDATE ${table} SET sync_status = 'synced' WHERE id = ? AND updated_at = ? AND owner_id = ? ${version.sql}`,
           String(record.id),

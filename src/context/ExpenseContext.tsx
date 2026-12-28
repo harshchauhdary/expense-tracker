@@ -30,6 +30,8 @@ interface ExpenseContextValue extends ExpenseSnapshot {
   addExpense: (input: AddExpenseInput) => Promise<void>;
   addRecurringSchedule: (input: AddRecurringScheduleInput) => Promise<void>;
   addCategory: (input: AddCategoryInput) => Promise<void>;
+  updateCategory: (id: string, input: AddCategoryInput) => Promise<void>;
+  archiveCategory: (id: string, replacementId?: string) => Promise<void>;
   addGroup: (input: AddGroupInput) => Promise<void>;
   deleteExpense: (id: string) => Promise<void>;
   setSchedulePaused: (id: string, paused: boolean) => Promise<void>;
@@ -125,6 +127,8 @@ function AccountExpenses({ children, owner }: PropsWithChildren<{ owner: string 
       addExpense: (input) => mutate(() => repository.addExpense(input)),
       addRecurringSchedule: (input) => mutate(() => repository.addRecurringSchedule(input)),
       addCategory: (input) => mutate(() => repository.addCategory(input)),
+      updateCategory: (id, input) => mutate(() => repository.updateCategory(id, input)),
+      archiveCategory: (id, replacementId) => mutate(() => repository.archiveCategory(id, replacementId)),
       addGroup: (input) => mutate(() => repository.addGroup(input)),
       deleteExpense: (id) => mutate(() => repository.deleteExpense(id)),
       setSchedulePaused: (id, paused) => mutate(() => repository.setSchedulePaused(id, paused)),

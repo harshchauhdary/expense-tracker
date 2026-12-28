@@ -138,7 +138,7 @@ describe('Supabase transport', () => {
 
 describe('group invite links', () => {
   it('extracts tokens only from invitation paths', () => {
-    const fixtureId = '123e4567-e89b-12d3-a456-426614174000';
+    const fixtureId = '0123456789ABCDEF0123';
     assert.equal(invitationTokenFromUrl(`expense://invite/${fixtureId}`), fixtureId);
     assert.equal(invitationTokenFromUrl('expense://groups'), null);
   });

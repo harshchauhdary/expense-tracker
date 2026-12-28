@@ -1,5 +1,6 @@
 import { useSQLiteContext } from 'expo-sqlite';
-import { AppState } from 'react-native';
+import { AppState, RefreshControl } from 'react-native';
+import { addNetworkStateListener } from 'expo-network';
 import { createContext, type PropsWithChildren, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SupabaseTransport, SyncService } from '../cloud/syncService';
 import { supabase } from '../cloud/supabase';
@@ -13,7 +14,6 @@ export type SyncState = 'local' | 'idle' | 'syncing' | 'synced' | 'error';
 interface SyncContextValue {
   state: SyncState;
   error: string | null;
-  lastSyncedAt: Date | null;
   syncNow: () => Promise<boolean>;
 }
 
@@ -25,7 +25,6 @@ export function SyncProvider({ children }: PropsWithChildren) {
   const { localRevision, refresh } = useExpenses();
   const [state, setState] = useState<SyncState>(supabase ? 'idle' : 'local');
   const [error, setError] = useState<string | null>(null);
-  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const inFlight = useRef<Promise<boolean> | null>(null);
   const rerunRequested = useRef(false);
   const active = useRef(true);
@@ -56,7 +55,6 @@ export function SyncProvider({ children }: PropsWithChildren) {
           if (!active.current) return false;
           await refresh();
           retryDelay.current = 5000;
-          setLastSyncedAt(new Date());
           setState('synced');
           synced = true;
         } catch (caught) {
@@ -92,6 +90,24 @@ export function SyncProvider({ children }: PropsWithChildren) {
   }, [syncNow, user]);
 
   useEffect(() => {
+    if (!user) return;
+    let offline = false;
+    const connection = addNetworkStateListener(network => {
+      const wasOffline = offline;
+      offline = network.isConnected === false || network.isInternetReachable === false;
+      if (wasOffline && !offline && AppState.currentState === 'active') void syncNow();
+    });
+    // Refresh only an active, idle account. Even a user without groups can
+    // acquire one on another device or after an owner approves a request.
+    const timer = setInterval(() => {
+      if (!offline && AppState.currentState === 'active' && !inFlight.current && retryDelay.current === 5000) {
+        void syncNow();
+      }
+    }, 60000);
+    return () => { clearInterval(timer); connection.remove(); };
+  }, [syncNow, user]);
+
+  useEffect(() => {
     if (!user || state !== 'error') return;
     const timeout = setTimeout(() => {
       retryDelay.current = Math.min(retryDelay.current * 2, 300000);
@@ -107,7 +123,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
     return () => clearTimeout(timeout);
   }, [localRevision, syncNow, user]);
 
-  const value = useMemo<SyncContextValue>(() => ({ state, error, lastSyncedAt, syncNow }), [state, error, lastSyncedAt, syncNow]);
+  const value = useMemo<SyncContextValue>(() => ({ state, error, syncNow }), [state, error, syncNow]);
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;
 }
 
@@ -115,4 +131,15 @@ export function useSync(): SyncContextValue {
   const value = useContext(SyncContext);
   if (!value) throw new Error('useSync must be used inside SyncProvider.');
   return value;
+}
+
+export function usePullToRefresh() {
+  const { user } = useAuth();
+  const { syncNow } = useSync();
+  const [refreshing, setRefreshing] = useState(false);
+  if (!user) return undefined;
+  return <RefreshControl refreshing={refreshing} onRefresh={async () => {
+    setRefreshing(true);
+    try { await syncNow(); } finally { setRefreshing(false); }
+  }} />;
 }

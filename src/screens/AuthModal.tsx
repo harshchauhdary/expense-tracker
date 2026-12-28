@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Pressable, Text, TextInput } from 'react-native';
-import { Cloud } from 'lucide-react-native';
+import { Platform, Pressable, Text, TextInput } from 'react-native';
 import { Action, ErrorNotice, type ModalProps, Sheet, ui } from '../components/Controls';
+import { PasswordInput } from '../components/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import { colors } from '../theme';
 
@@ -43,25 +43,21 @@ function AuthForm({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Sheet title="Cloud sync" busy={submitting} onClose={onClose}>
+    <Sheet title={registering ? 'Create account' : 'Sign in'} busy={submitting} onClose={onClose}>
       {!configured ? (
-        <Text style={ui.note}>This version works offline. Signing in and joining groups require a build with cloud sync enabled.</Text>
+        <Text style={ui.note}>Sign-in is unavailable in this offline build.</Text>
       ) : (
         <>
-          <Cloud size={36} color={colors.primary} style={{ marginVertical: 16 }} />
-          <Text style={ui.title}>{registering ? 'Create an account' : 'Welcome back'}</Text>
-          <Text style={ui.subtitle}>Sync across devices and share group expenses. Guest entries stay on this device until you import them in Settings.</Text>
           {confirmingEmail && <Text accessibilityLiveRegion="polite" style={ui.note}>Check your email to confirm your account, then sign in.</Text>}
 
           <Text style={ui.label}>Email</Text>
-          <TextInput accessibilityLabel="Email" autoCapitalize="none" autoComplete="email" autoCorrect={false}
+          <TextInput accessibilityLabel="Email" autoCapitalize="none" autoCorrect={false}
+            autoComplete={Platform.OS === 'android' && registering ? 'username-new' : 'username'} importantForAutofill="yes"
             keyboardType="email-address" editable={!submitting} onChangeText={setEmail} placeholder="you@example.com"
             placeholderTextColor={colors.inkMuted} style={ui.input} value={email} />
-          <Text style={ui.label}>Password</Text>
-          <TextInput accessibilityLabel="Password" autoCapitalize="none" autoCorrect={false} editable={!submitting}
-            autoComplete={registering ? 'new-password' : 'current-password'} onChangeText={setPassword}
-            placeholder={registering ? 'At least 8 characters' : 'Enter your password'} placeholderTextColor={colors.inkMuted}
-            secureTextEntry style={ui.input} value={password} onSubmitEditing={submit} />
+          <PasswordInput key={registering ? 'new' : 'current'} label="Password" newPassword={registering}
+            value={password} onChangeText={setPassword} busy={submitting} onSubmit={submit}
+            placeholder={registering ? 'At least 8 characters' : 'Enter your password'} />
           <ErrorNotice message={error} />
           <Action disabled={submitting} onPress={submit}
             label={submitting ? 'Please wait…' : registering ? 'Create account' : 'Sign in'} />

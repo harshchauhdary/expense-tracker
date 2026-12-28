@@ -23,6 +23,84 @@ describe('SQLite expense repository', () => {
 
   const account = (id: string) => new ExpenseRepository(adapter as unknown as SQLiteDatabase, id);
 
+  const coffee = { name: 'Coffee', icon: '☕', color: '#7B5B45' };
+
+  it('edits only active owned categories and protects built-ins and other ledgers', async () => {
+    const alice = account('alice');
+    const bob = account('bob');
+    await repository.addCategory(coffee);
+    await alice.addCategory(coffee);
+    const [initial] = await alice.getPendingRecords('categories', 'alice');
+    const id = String(initial.id);
+    await alice.markRecordsSynced('categories', [initial]);
+    for (const other of [repository, bob]) {
+      await assert.rejects(other.updateCategory(id, { ...coffee, name: 'Private' }));
+      await assert.rejects(other.archiveCategory(id));
+    }
+    await assert.rejects(repository.archiveCategory('category_food'));
+    await assert.rejects(alice.updateCategory('category_food', coffee));
+    await assert.rejects(alice.addCategory({ ...coffee, name: '  cOFFee  ' }));
+    await assert.rejects(alice.updateCategory(id, { ...coffee, name: 'Food' }));
+    await assert.rejects(alice.updateCategory(id, { ...coffee, name: '   ' }));
+    const edit = { name: 'Tea', color: '#114632', icon: '🍵' };
+    await alice.updateCategory(id, edit);
+    const [changed] = await alice.getPendingRecords('categories', 'alice');
+    assert.deepEqual({ name: changed.name, color: changed.color, icon: changed.icon, id: changed.id }, { ...edit, id });
+    await alice.markRecordsSynced('categories', [{ ...initial, updated_at: changed.updated_at }]);
+    assert.equal((await alice.getPendingRecords('categories', 'alice')).length, 1);
+    assert.equal((await repository.getSnapshot()).categories.at(-1)?.name, 'Coffee');
+  });
+
+  it('archives a guest category without losing historical labels or allowing new use', async () => {
+    await repository.addCategory(coffee);
+    const { id } = (await repository.getSnapshot()).categories.at(-1)!;
+    await repository.addExpense({ ...lunch, categoryId: id });
+    await repository.archiveCategory(id);
+    const snapshot = await repository.getSnapshot();
+    const label = snapshot.categories.find(item => item.id === snapshot.expenses[0].categoryId);
+    assert.ok(label?.archived && label.name === coffee.name);
+    await assert.rejects(repository.updateCategory(id, coffee));
+    await assert.rejects(repository.addExpense({ ...lunch, categoryId: id }));
+    await assert.rejects(repository.addRecurringSchedule({ ...lunch, frequency: 'daily', categoryId: id }));
+    await repository.addCategory(coffee);
+    assert.equal((await repository.getSnapshot()).categories.filter(item => !item.archived && item.name === coffee.name).length, 1);
+  });
+
+  it('atomically reassigns paused and active templates while preserving recorded occurrences', async () => {
+    const alice = account('alice');
+    await alice.addCategory(coffee);
+    const [category] = await alice.getPendingRecords('categories', 'alice');
+    const categoryId = String(category.id);
+    await alice.addRecurringSchedule({ ...lunch, frequency: 'weekly', categoryId });
+    const [weekly] = (await alice.getSnapshot()).recurringSchedules;
+    await alice.setSchedulePaused(weekly.id, true);
+    for (const table of ['categories', 'recurring_schedules'] as const) {
+      await alice.markRecordsSynced(table, await alice.getPendingRecords(table, 'alice'));
+    }
+    await assert.rejects(alice.archiveCategory(categoryId), /replacement/);
+    await alice.addRecurringSchedule({ ...lunch, frequency: 'daily', categoryId });
+    const old = await alice.getPendingRecords('recurring_schedules', 'alice');
+    await alice.markRecordsSynced('recurring_schedules', old);
+    await repository.addCategory(coffee);
+    const guest = (await repository.getSnapshot()).categories.at(-1)!;
+    await assert.rejects(alice.archiveCategory(categoryId, guest.id));
+    await assert.rejects(alice.archiveCategory(categoryId, categoryId));
+    assert.equal((await alice.getPendingRecords('categories', 'alice')).length, 0);
+    assert.equal((await alice.getPendingRecords('recurring_schedules', 'alice')).length, 0);
+    await alice.archiveCategory(categoryId, 'category_food');
+    const [removed] = await alice.getPendingRecords('categories', 'alice');
+    assert.ok(removed.archived && removed.deleted_at);
+    const updated = await alice.getPendingRecords('recurring_schedules', 'alice');
+    assert.equal(updated.length, 2);
+    assert.ok(updated.every(row => row.category_id === 'category_food'));
+    assert.equal(updated.filter(row => row.paused).length, 1);
+    await alice.markRecordsSynced('recurring_schedules', [{ ...old[0], updated_at: updated[0].updated_at }]);
+    assert.equal((await alice.getPendingRecords('recurring_schedules', 'alice')).length, 2);
+    assert.ok((await alice.getSnapshot()).expenses.every(item => item.categoryId === categoryId));
+    assert.equal(await alice.materializeDueRecurring('2026-01-13'), 1);
+    assert.equal((await alice.getSnapshot()).expenses[0].categoryId, 'category_food');
+  });
+
   it('skips paused months while preserving the original billing day', async () => {
     await repository.addRecurringSchedule({ ...lunch, expenseDate: '2026-01-31', frequency: 'monthly' });
     const [plan] = (await repository.getSnapshot()).recurringSchedules;
