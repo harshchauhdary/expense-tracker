@@ -70,7 +70,8 @@ select pg_temp.denied('select * from private.family_members');
 select pg_temp.denied('select private.member_name(auth.uid())');
 select pg_temp.denied('select pg_temp.report()');
 select pg_temp.denied('select pg_temp.act(''create'',''{"name":"A"}'')','P0001');
-select pg_temp.act('create','{"name":"Home","visibility":"details","share_by_default":true}');
+select pg_temp.denied($q$select pg_temp.act('create','{"name":"Home","visibility":"details","share_by_default":true,"time_zone":"Not/AZone"}')$q$,'P0001');
+select pg_temp.act('create','{"name":"Home","visibility":"details","share_by_default":true,"time_zone":"Pacific/Kiritimati"}');
 select set_config('test.owner',pg_temp.member()::text,true);
 select pg_temp.denied('select pg_temp.act(''leave'')','P0001');
 select pg_temp.denied('select pg_temp.act(''dissolve'',''{"family_id":null}'')','P0001');
@@ -110,7 +111,14 @@ select pg_temp.spend('deleted',400);
 update public.expenses set deleted_at = now() where id = 'deleted';
 update public.expenses set deleted_at = null where id = 'deleted';
 select pg_temp.require((select deleted_at is not null from public.expenses where id='deleted'),'tombstone');
+set local timezone = 'America/Los_Angeles';
+select set_config('test.owner_totals',(public.family_report()->'totals')::text,true);
+select pg_temp.require(public.family_report()->>'today' = ((statement_timestamp() at time zone 'Pacific/Kiritimati')::date)::text,
+  'server uses family day, not session date');
 select pg_temp.login(2);
+set local timezone = 'Asia/Tokyo';
+select pg_temp.require(public.family_report()->'totals' = current_setting('test.owner_totals')::jsonb,
+  'same totals as owner across time zones');
 select set_config('test.viewer',pg_temp.member()::text,true);
 select pg_temp.require(public.family_state()#>>'{family,invite}' is null
   and public.family_state()::text not like '%private1%' and (public.family_state()->>'share_by_default')::boolean,
@@ -124,8 +132,8 @@ select pg_temp.denied('select pg_temp.act(''leave'',''{"family_id":"stale"}'')',
 select pg_temp.denied($q$insert into public.expenses(id,owner_id,category_id,amount_minor,currency,
   recurring_schedule_id,expense_date,created_at,updated_at)
   values ('x',auth.uid(),'custom',100,'CAD','schedule',current_date,now(),now())$q$,'23503');
-select pg_temp.require(pg_temp.report()#>>'{totals,0,amount_minor}'='200'
-  and pg_temp.report()->'categories'='[]' and pg_temp.report()->'transactions'='[]','only approved dates, totals only');
+select pg_temp.require(pg_temp.report()#>>'{totals,0,amount_minor}'='1200'
+  and pg_temp.report()->'categories'='[]' and pg_temp.report()->'transactions'='[]','earlier shared spending included without private or deleted records');
 select pg_temp.login(1);
 select pg_temp.act('preferences','{"visibility":"categories","paused":false,"share_by_default":false}');
 select pg_temp.login(2);
@@ -135,8 +143,8 @@ select pg_temp.login(1);
 select pg_temp.act('preferences','{"visibility":"details","paused":false,"share_by_default":true}');
 select pg_temp.act('grant',jsonb_build_object('id',current_setting('test.viewer')));
 select pg_temp.login(2);
-select pg_temp.require(pg_temp.report()#>>'{transactions,0,title}' = 'Secret visible'
-  and jsonb_array_length(pg_temp.report()->'transactions')=1,'explicit grant');
+select pg_temp.require(pg_temp.report()->'transactions' @> '[{"title":"Secret visible"},{"title":"Secret before-member"}]'
+  and jsonb_array_length(pg_temp.report()->'transactions')=2,'explicit grant includes shared history only');
 select pg_temp.login(1);
 select pg_temp.act('preferences','{"visibility":"details","paused":true,"share_by_default":true}');
 select pg_temp.login(2);
@@ -148,18 +156,23 @@ select pg_temp.apply_for_family();
 select pg_temp.login(1);
 select pg_temp.review();
 select pg_temp.spend('new',350);
+select set_config('test.same',(public.family_report()->'totals')::text,true);
+select pg_temp.login(2);
+select pg_temp.require(public.family_report()->'totals' = current_setting('test.same')::jsonb,'second account same totals');
 select pg_temp.login(3);
-select pg_temp.require(pg_temp.report()#>>'{totals,0,amount_minor}'='350'
-  and pg_temp.report()->'transactions'='[]','new member limited to totals since join');
+select pg_temp.require(pg_temp.report()#>>'{totals,0,amount_minor}'='1550'
+  and public.family_report()->'totals' = current_setting('test.same')::jsonb
+  and pg_temp.report()->'transactions'='[]','third account same history, no detail grant');
 select pg_temp.act('leave');
 select pg_temp.denied('select pg_temp.report()');
 
--- Returning after disconnect must never restore access to the prior window.
+-- A fresh approval restores shared totals, never an old individual grant.
 select pg_temp.apply_for_family();
 select pg_temp.login(1);
 select pg_temp.review();
 select pg_temp.login(3);
-select pg_temp.require(pg_temp.report()->'totals'='[]','no history on rejoin');
+select pg_temp.require(public.family_report()->'totals' = current_setting('test.same')::jsonb
+  and pg_temp.report()->'transactions'='[]','rejoin sees shared history without details');
 select pg_temp.login(1);
 select pg_temp.spend('groceries',400,'category_food');
 update public.categories set archived=true,deleted_at=clock_timestamp() where id='custom';
@@ -192,6 +205,7 @@ select pg_temp.apply_for_family();
 select pg_temp.login(1);
 select pg_temp.review();
 select pg_temp.login(2);
+select pg_temp.require(public.family_report()->'transactions'='[]','old grant does not transfer');
 select pg_temp.require(pg_temp.member()::text <> current_setting('test.viewer'),'fresh membership');
 select set_config('test.next_owner',pg_temp.member()::text,true);
 update public.expenses set shared_with_family=true, family_membership_id=current_setting('test.viewer')::uuid where id='partner';
@@ -201,6 +215,7 @@ select pg_temp.act('transfer',jsonb_build_object('id',current_setting('test.next
 select pg_temp.denied('select pg_temp.act(''dissolve'')');
 select pg_temp.login(2);
 select pg_temp.require(public.family_state()#>>'{family,invite}' is null,'transfer clears invite');
+select pg_temp.require(public.family_report()->>'time_zone' = 'Pacific/Kiritimati','owner transfer retains calendar');
 select pg_temp.act('dissolve');
 select pg_temp.denied('select pg_temp.report()');
 select pg_temp.login(1);

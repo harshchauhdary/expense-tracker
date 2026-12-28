@@ -1,4 +1,4 @@
-import { startOfWeek, toDateKey } from './date';
+import { fromDateKey, toDateKey } from './date';
 import { spendingSummary } from './money';
 
 interface Amount {
@@ -10,16 +10,21 @@ interface Amount {
 interface Breakdown extends Amount { count: number }
 interface Categorized extends Amount { category_id: string; name: string }
 export interface FamilyReport {
+  today: string;
+  time_zone: string;
+  first_date: string | null;
   totals: Breakdown[];
   categories: (Categorized & Breakdown)[];
   transactions: (Categorized & { id: string; title: string | null })[];
 }
 
-export function reportWindow(now: Date) {
-  const end_date = toDateKey(now);
-  const month = end_date.slice(0, 7) + '-01';
-  const week = toDateKey(startOfWeek(now));
-  return { start_date: week < month ? week : month, end_date };
+// The server supplies today's date in the family's calendar. Treat YYYY-MM-DD
+// as a civil date, never as a UTC instant interpreted in the device zone.
+export function monthWindow(date: string, offset = 0) {
+  const first = fromDateKey(date.slice(0, 7) + '-01');
+  first.setMonth(first.getMonth() + offset);
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0, 12);
+  return { start_date: toDateKey(first), end_date: toDateKey(last) };
 }
 
 function add(map: Map<string, number>, key: string, amount: number) {
@@ -28,8 +33,8 @@ function add(map: Map<string, number>, key: string, amount: number) {
 
 // Daily totals already include category-only and itemized spending. Never add
 // the detail rows again or infer a category from the viewer's personal data.
-export function summarizeFamily(report: FamilyReport, now: Date) {
-  const { end_date } = reportWindow(now);
+export function summarizeFamily(report: FamilyReport, end_date = report.today) {
+  const now = fromDateKey(end_date);
   const inMonth = (row: Amount) => row.currency === 'CAD' && row.date <= end_date
     && row.date.startsWith(end_date.slice(0, 8));
   const totals = report.totals.filter(row => row.currency === 'CAD');

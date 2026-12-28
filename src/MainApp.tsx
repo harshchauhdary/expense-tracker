@@ -27,7 +27,7 @@ export function MainApp({ invite, setInvite }: { invite: string | null; setInvit
   const { error, refresh } = useExpenses();
   const [tab, setTab] = useState<Tab>('home');
   const [expenseModal, setExpenseModal] = useState(false);
-  const { combined } = useFamily();
+  const { combined, browseMonth } = useFamily();
   const [insightsScope, setInsightsScope] = useState<boolean | null>(null);
   const insightsModal = insightsScope === combined;
   useEffect(() => { setInsightsScope(null); }, [combined]);
@@ -50,7 +50,7 @@ export function MainApp({ invite, setInvite }: { invite: string | null; setInvit
         {TABS.map((item) => {
           const selected = item.id === tab;
           return (
-            <Pressable accessibilityLabel={item.label} accessibilityRole="tab" accessibilityState={{ selected }} key={item.id} onPress={() => setTab(item.id)} style={styles.tab}>
+            <Pressable accessibilityLabel={item.label} accessibilityRole="tab" accessibilityState={{ selected }} key={item.id} onPress={() => { if (item.id !== tab) browseMonth(null); setTab(item.id); }} style={styles.tab}>
               <item.icon size={22} color={selected ? colors.primaryDark : colors.inkMuted} strokeWidth={selected ? 2.5 : 1.8} />
               <Text style={[styles.tabLabel, selected && styles.tabLabelSelected]}>{item.label}</Text>
             </Pressable>

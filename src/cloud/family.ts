@@ -64,5 +64,8 @@ export async function previewFamily(token: string): Promise<string> {
 }
 
 export async function updateFamily({ action, ...payload }: FamilyAction, familyId?: string) {
+  if (action === 'create') {
+    Object.assign(payload, { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' });
+  }
   await call('family_action', { action, payload: familyId ? { ...payload, family_id: familyId } : payload });
 }

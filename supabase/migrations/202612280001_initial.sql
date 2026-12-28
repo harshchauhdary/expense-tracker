@@ -95,6 +95,7 @@ insert into public.profiles(id,display_name)
 create table private.families (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid unique not null references auth.users on delete cascade,
+  time_zone text not null,
   name text not null check (char_length(name) between 1 and 60),
   token text unique,
   expires_at timestamptz
@@ -323,6 +324,7 @@ declare
   home private.families;
   level text := payload->>'visibility';
   sharing boolean := (payload->>'share_by_default')::boolean;
+  zone text := payload->>'time_zone';
   label text := trim(payload->>'name');
 begin
   if action in ('create','request','preferences') and
@@ -341,7 +343,10 @@ begin
       raise exception 'You already have a family or a pending request.';
     end if;
     if action = 'create' then
-      insert into private.families(owner_id,name) values (actor,label) returning * into home;
+      if not exists (select from pg_catalog.pg_timezone_names where name = zone) then
+        raise exception 'Unknown family time zone.';
+      end if;
+      insert into private.families(owner_id,name,time_zone) values (actor,label,zone) returning * into home;
     else
       home := private.active_link(payload->>'token');
     end if;
@@ -414,24 +419,30 @@ begin
 end;
 $$;
 
--- A single snapshot enforces the viewer and sharer windows before aggregation.
--- The one-day allowance on local DATE accommodates negative UTC offsets.
--- Neither the insertion time nor the device timestamp has that allowance.
-create function public.family_report(start_date date, end_date date) returns jsonb
+-- Membership of the contributor, not the viewer's arrival, bounds sharing.
+create function public.family_report(start_date date default null, end_date date default null) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare
   actor uuid := private.family_actor();
   me private.family_members;
+  zone text;
+  today date;
 begin
   select * into me from private.family_members where user_id = actor and joined_at is not null;
   if not found then raise insufficient_privilege; end if;
+  select time_zone into zone from private.families where id = me.family_id;
+  today := (statement_timestamp() at time zone zone)::date;
+  if start_date is null and end_date is null then
+    start_date := least(date_trunc('month',today::timestamp)::date, date_trunc('week',today::timestamp)::date);
+    end_date := today;
+  end if;
   if start_date is null or end_date is null or start_date < date '0001-01-01'
     or end_date > date '9999-12-31' or end_date < start_date or end_date - start_date > 365 then
     raise exception 'Choose a date range of 1 to 366 days.';
   end if;
   return (
     with sources as (
-      select m.id, m.user_id, greatest(me.joined_at,m.joined_at) as since,
+      select m.id, m.user_id, m.joined_at as since,
         private.visible_level(m,me.id) as access_level
       from private.family_members m
       where m.family_id = me.family_id and m.joined_at is not null and not m.paused
@@ -439,20 +450,28 @@ begin
       ('category_food','Food'), ('category_transport','Transport'), ('category_shopping','Shopping'),
       ('category_bills','Bills'), ('category_entertainment','Fun'), ('category_health','Health'),
       ('category_other','Other')
-    ), visible as materialized (
-      select m.id as member_id, e.expense_date as date, e.currency, e.amount_minor,
-        case when m.access_level <> 'totals' then e.category_id end as category_id,
-        case when m.access_level <> 'totals' then coalesce(c.name,d.name,'Other') end as name,
-        case when m.access_level <> 'totals' then coalesce(c.is_default,d.id is not null) end as is_default,
-        case when m.access_level = 'details' then e.id end as id,
-        case when m.access_level = 'details' then e.title end as title
+    ), shared as (
+      -- Manual purchases represent instants. Recurrences represent scheduled
+      -- calendar dates, even if the owner opens the app several days later.
+      select m.id as member_id, m.access_level, e.*,
+        case when e.recurring_schedule_id is null then (e.created_at at time zone zone)::date
+          else e.expense_date end as family_date
       from sources m join public.expenses e on e.owner_id = m.user_id and e.family_membership_id = m.id
-      left join public.categories c on c.owner_id = e.owner_id and c.id = e.category_id
-        and m.access_level <> 'totals'
-      left join defaults d on d.id = e.category_id and m.access_level <> 'totals'
-      where e.shared_with_family and e.deleted_at is null and e.expense_date between start_date and end_date
+      where e.shared_with_family and e.deleted_at is null
         and e.server_created_at >= m.since and e.created_at >= m.since
         and e.expense_date >= (m.since at time zone 'UTC')::date - 1
+    ), visible as materialized (
+      select e.member_id, e.family_date as date, e.currency, e.amount_minor,
+        case when e.access_level <> 'totals' then e.category_id end as category_id,
+        case when e.access_level <> 'totals' then coalesce(c.name,d.name,'Other') end as name,
+        case when e.access_level <> 'totals' then coalesce(c.is_default,d.id is not null) end as is_default,
+        case when e.access_level = 'details' then e.id end as id,
+        case when e.access_level = 'details' then e.title end as title
+      from shared e
+      left join public.categories c on c.owner_id = e.owner_id and c.id = e.category_id
+        and e.access_level <> 'totals'
+      left join defaults d on d.id = e.category_id and e.access_level <> 'totals'
+      where e.family_date between start_date and least(end_date,today)
     ), totals as (
       select member_id,date,currency,sum(amount_minor) amount_minor,count(*) count
       from visible group by member_id,date,currency
@@ -464,7 +483,9 @@ begin
       from visible where id is not null
     )
     select jsonb_build_object(
-      'totals',coalesce((select jsonb_agg(t order by t.date) from totals t),'[]'),
+      'today',today, 'time_zone',zone,
+      'first_date',(select min(family_date) from shared where family_date <= today),
+      'totals',coalesce((select jsonb_agg(t order by t.date, t.member_id, t.currency) from totals t),'[]'),
       'categories',coalesce((select jsonb_agg(c order by c.date) from categories c),'[]'),
       'transactions',coalesce((select jsonb_agg(t order by t.date desc, t.id) from transactions t),'[]')
     )

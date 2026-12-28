@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { CategoryBadge } from '../components/CategoryBadge';
 import { Sheet, type ModalProps, ui } from '../components/Controls';
 import { useExpenses } from '../context/ExpenseContext';
-import { toDateKey } from '../domain/date';
+import { fromDateKey, toDateKey } from '../domain/date';
 import { categoryTotals, formatMoney } from '../domain/money';
 import { colors, radii } from '../theme';
 
@@ -68,8 +68,8 @@ function FamilyInsights({ onClose }: { onClose: () => void }) {
   const { family, report } = useFamily();
   const people = new Map(family?.family?.members.map(m => [m.id, m.self ? 'You' : m.name]));
   if (!report) return null;
-  const now = new Date();
-  const { summary, members, categories, undisclosed } = summarizeFamily(report, now);
+  const now = fromDateKey(report.today);
+  const { summary, members, categories, undisclosed } = summarizeFamily(report);
   const bars = (values: Map<string, number>, labels?: Map<string, string>) =>
     Array.from(values).sort((a, b) => b[1] - a[1]).map(([id, amount]) => (
       <View key={id} style={styles.breakdownRow}>
@@ -88,6 +88,7 @@ function FamilyInsights({ onClose }: { onClose: () => void }) {
     <View style={styles.totalCard}>
       <Text style={styles.totalLabel}>{now.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' })}</Text>
       <Text numberOfLines={1} adjustsFontSizeToFit style={styles.totalAmount}>{formatMoney(summary.month)}</Text>
+      <Text style={styles.totalLabel}>{report.time_zone.replaceAll('_', ' ')}</Text>
     </View>
     {summary.month ? <>
       <Text style={ui.heading}>By person</Text>

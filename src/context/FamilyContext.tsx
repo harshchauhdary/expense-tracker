@@ -3,7 +3,7 @@ import { createContext, type PropsWithChildren, useCallback, useContext, useEffe
 import { AppState } from 'react-native';
 import { getFamilyState, type FamilyMember, type FamilyState } from '../cloud/family';
 import { supabase } from '../cloud/supabase';
-import { reportWindow, type FamilyReport } from '../domain/familyReport';
+import { monthWindow, type FamilyReport } from '../domain/familyReport';
 import { useAuth } from './AuthContext';
 import { useSync } from './SyncContext';
 
@@ -17,6 +17,8 @@ interface FamilyContextValue {
   combined: boolean;
   showFamily: (combined: boolean) => void;
   report: FamilyReport | null;
+  historyMonth: string | null;
+  browseMonth: (month: string | null) => void;
 }
 const FamilyContext = createContext<FamilyContextValue | null>(null);
 
@@ -25,6 +27,7 @@ export function FamilyProvider({ children }: PropsWithChildren) {
   const { state } = useSync();
   const [family, setFamily] = useState<FamilyState | null>(null);
   const [report, setReport] = useState<FamilyReport | null>(null);
+  const [historyMonth, setHistoryMonth] = useState<string | null>(null);
   const [loading, setLoading] = useState(!!user);
   const [error, setError] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null);
@@ -39,6 +42,7 @@ export function FamilyProvider({ children }: PropsWithChildren) {
     ++generation.current;
     clearTimeout(expiry.current);
     setReport(null);
+    setHistoryMonth(null);
     setFamily(null);
     setScope(null);
     setLoading(false);
@@ -56,11 +60,12 @@ export function FamilyProvider({ children }: PropsWithChildren) {
       const member = next?.family?.members.find(person => person.self);
       let result: FamilyReport | null = null;
       if (scope && scope === member?.id) {
-        const response = await supabase.rpc('family_report', reportWindow(new Date()));
+        const response = await supabase.rpc('family_report', historyMonth ? monthWindow(historyMonth) : {});
         if (ticket !== generation.current) return;
-        if (response.error || !response.data) throw new Error();
+        if (response.error || !response.data?.today) throw new Error();
         result = response.data;
       } else {
+        setHistoryMonth(null);
         setScope(null);
       }
       setFamily(next);
@@ -76,7 +81,7 @@ export function FamilyProvider({ children }: PropsWithChildren) {
     } finally {
       if (ticket === generation.current) setLoading(false);
     }
-  }, [user, scope, clearFamily]);
+  }, [user, scope, historyMonth, clearFamily]);
 
   useEffect(() => {
     if (!user) return;
@@ -107,13 +112,21 @@ export function FamilyProvider({ children }: PropsWithChildren) {
     if (state !== 'syncing' || scope) void refreshFamily();
   }, [refreshFamily, scope, state]);
 
+  const browseMonth = useCallback((month: string | null) => {
+    if (month === historyMonth) return;
+    ++generation.current;
+    setReport(null);
+    setHistoryMonth(month);
+  }, [historyMonth]);
+
   const showFamily = (enabled: boolean) => {
     ++generation.current;
     setReport(null);
+    setHistoryMonth(null);
     setScope(enabled && self ? self.id : null);
   };
   return <FamilyContext.Provider value={{ family, self, loading, error, refreshFamily, clearFamily,
-    combined, showFamily, report }}>{children}</FamilyContext.Provider>;
+    combined, showFamily, report, historyMonth, browseMonth }}>{children}</FamilyContext.Provider>;
 }
 
 export function useFamily() {

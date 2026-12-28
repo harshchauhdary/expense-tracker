@@ -56,8 +56,8 @@ export function SharingForm({ initial, onSave, label, busy, error, disabled }: {
       <Text style={ui.subtitle}>You can change this for each expense. Private expenses never count.</Text>
       <Text style={ui.note}>
         {initial
-          ? 'This also changes access to previously shared expenses. Your default only affects new entries.'
-          : 'Past expenses stay private. All members see your display name and included spending from when you’re both members.'}
+          ? 'This applies to all shared history, including for new members. Your default only affects new entries.'
+          : 'New members can see the family’s shared history. Your existing personal expenses stay private.'}
         {visibility === 'details' && (initial?.visibility === 'details'
           ? ' You control individual access in Members.'
           : ' After connecting, choose each person in Members. Until then, they see totals only.')}

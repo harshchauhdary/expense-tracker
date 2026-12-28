@@ -188,7 +188,7 @@ function ManageFamily({ family, share, showCode, save, busy, error, resetError }
           <Link label={me.paused ? 'Resume' : 'Pause'} disabled={busy} onPress={() => setConfirm({
             label: me.paused ? 'Resume sharing' : 'Pause sharing',
             description: me.paused
-              ? 'Restore access to included spending at your saved level, including past expenses from your time together and recurring entries.'
+              ? 'Restore access to included spending at your saved level, including shared history and recurring entries.'
               : 'Hide all your spending, including history. New manual entries stay private. Existing schedules keep their settings for when you resume.',
             change: { action: 'preferences', paused: !me.paused, share_by_default: share, visibility: me.visibility },
           })} />
@@ -206,7 +206,7 @@ function ManageFamily({ family, share, showCode, save, busy, error, resetError }
                 <Link label="Deny" danger disabled={busy} onPress={() => save({ action: 'deny', id: request.id })} />
                 <Link label="Approve" disabled={busy} onPress={() => setConfirm({
                   label: 'Approve ' + request.name,
-                  description: 'Confirm reference ' + reference(request.id) + '. They’ll see included spending from approval onward at each person’s sharing level. Individual expenses need separate permission.',
+                  description: 'Confirm reference ' + reference(request.id) + '. They’ll see all shared history at each person’s sharing level. Individual expenses need separate permission.',
                   change: { action: 'approve', id: request.id },
                 })} />
               </View>
@@ -225,7 +225,7 @@ function ManageFamily({ family, share, showCode, save, busy, error, resetError }
       <Link label={owner ? 'Dissolve family' : 'Leave family'} danger disabled={busy} onPress={() => setConfirm({
         label: owner ? 'Dissolve family' : 'Leave family', danger: true,
         description: (owner ? 'Everyone will disconnect. Invitations and requests will end.' : 'You and your family will lose access to each other’s spending.') +
-          ' Personal records stay intact. Rejoining won’t restore previous sharing.',
+          ' Personal records stay intact. Rejoining won’t restore your contributions or permissions.',
         change: { action: owner ? 'dissolve' : 'leave' },
         success: owner ? 'Family dissolved. All personal expenses are safe.' : 'You left the family. Your expenses are private.',
       })} />
@@ -252,7 +252,7 @@ function MemberCard({ member, isOwner, me, owner, busy, confirm }: {
           label: details_granted ? 'Stop individual access' : 'Share individual expenses',
           description: name + ' (' + reference(id) + ')' + (details_granted
             ? ' will see only your totals, without categories or individual purchases.'
-            : ' will see the title, date, amount and category of each included purchase since you’ve both been members, plus future ones. Private purchases stay hidden.') +
+            : ' will see the title, date, amount and category of all past and future shared purchases. Private purchases stay hidden.') +
               (me.paused ? ' Sharing is paused until you resume.' : ''),
           change: { action: details_granted ? 'ungrant' : 'grant', id },
         })} />}

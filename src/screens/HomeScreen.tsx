@@ -1,3 +1,4 @@
+import { fromDateKey } from '../domain/date';
 import { useFamily } from '../context/FamilyContext';
 import { summarizeFamily } from '../domain/familyReport';
 import { ScopeSwitch } from '../components/FamilyControls';
@@ -32,8 +33,8 @@ export function HomeScreen({ onAddExpense, onOpenInsights }: HomeScreenProps) {
   const { expenses, loading: personalLoading } = useExpenses();
   const { family, combined, report } = useFamily();
   const loading = combined ? !report : personalLoading;
-  const now = new Date();
-  const summary = combined && report ? summarizeFamily(report, now).summary : spendingSummary(expenses.filter(item => item.currency === 'CAD'), now);
+  const now = combined && report ? fromDateKey(report.today) : new Date();
+  const summary = combined && report ? summarizeFamily(report).summary : spendingSummary(expenses.filter(item => item.currency === 'CAD'), now);
   const month = now.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' });
   const day = now.toLocaleDateString('en-CA', { weekday: 'long', month: 'short', day: 'numeric' });
   const refreshControl = usePullToRefresh();

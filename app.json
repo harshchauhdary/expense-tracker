@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tallo",
     "slug": "tallo",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,7 +12,7 @@
     },
     "android": {
       "package": "com.harshch.tallo",
-      "versionCode": 4,
+      "versionCode": 5,
       "intentFilters": [{
         "action": "VIEW",
         "autoVerify": true,
